@@ -154,6 +154,10 @@ export const DagView: React.FC<DagViewProps> = ({ repo, onRepoChange }) => {
               const bookmarks = Object.entries(repo.bookmarks)
                 .filter(([, cid]) => cid === commit.id)
                 .map(([name]) => name);
+              const workspaces = Object.entries(repo.workspaces ?? {})
+                .filter(([name, cid]) => cid === commit.id && name !== 'ws:dev')
+                .map(([name]) => name);
+              const ptrLabels = [...bookmarks, ...workspaces];
 
               return (
                 <g
@@ -191,9 +195,9 @@ export const DagView: React.FC<DagViewProps> = ({ repo, onRepoChange }) => {
                     <tspan dx="10" fill={!sig.valid || hasConflict ? '#f85149' : commit.provenance.verification === 'passed' ? '#3fb950' : '#d29922'}>
                       {!sig.valid ? 'BAD-SIG' : hasConflict ? 'CONFLICT' : commit.provenance.verification.toUpperCase()}
                     </tspan>
-                    {bookmarks.length > 0 && (
+                    {ptrLabels.length > 0 && (
                       <tspan dx="10" fill="#3fb950">
-                        ({bookmarks.join(', ')})
+                        ({ptrLabels.join(', ')})
                       </tspan>
                     )}
                     {isHead && (

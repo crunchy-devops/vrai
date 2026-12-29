@@ -98,6 +98,8 @@ export interface AuditEntry {
     | 'verify'
     | 'tamper'
     | 'checkout'
+    | 'bookmark'
+    | 'promote'
     | 'fsck';
   actor: string;
   commitId?: string;
@@ -134,8 +136,10 @@ export interface VraiRepoState {
   keyFingerprint: string;
   /** Current working-copy commit ID (equivalent to @ in Jujutsu) */
   headCommitId: string;
-  /** Bookmarks (branch pointers -> commit ID) */
+  /** Bookmarks & verification-gated channel pointers (name -> commit ID) */
   bookmarks: Record<string, string>;
+  /** Per-agent lightweight workspace pointers (ws:name -> commit ID) */
+  workspaces: Record<string, string>;
   /** Sharded content-addressable chunk store */
   chunks: Record<string, StoredChunk>;
   /** File manifest store keyed by manifestHash */

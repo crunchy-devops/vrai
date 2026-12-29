@@ -79,6 +79,20 @@ mkdir ~/my-project && cd ~/my-project
 /path/to/vrai log --graph
 /path/to/vrai fsck
 \`\`\`
+
+## Branchless DAG Model & Training Test
+
+Vrai does not use heavy Git-style branches that lock the working directory. Instead, it uses:
+
+- **Anonymous DAG nodes** tracked by stable \`change_id\` alongside content-addressed BLAKE3 \`commit_id\`
+- **Bookmarks & gated channels** (\`incoming\` -> \`verified\` -> \`main\`) where \`verified\` and \`main\` require a valid Ed25519 signature, \`passed\` verification status, and zero unresolved conflicts
+- **Per-agent workspaces** (\`ws:lr-tuner\`, \`ws:fp8-quant\`) sharing immutable FastCDC + \`zstd\` chunks with zero duplication
+
+Run the branchless ML training-files integration test (\`crates/vcs-core/tests/branchless_training.rs\`):
+
+\`\`\`bash
+cargo test --test branchless_training
+\`\`\`
 `,
   },
   {
@@ -1049,6 +1063,181 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+`,
+  },
+  {
+    path: 'crates/vcs-core/tests/branchless_training.rs',
+    language: 'rust',
+    summary: 'Integration test demonstrating branchless DAG workspaces, FastCDC weights dedup, and gated channel promotion on an ML training project.',
+    content: `use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::PathBuf;
+use vcs_core::provenance::{verify_envelope, VerificationStatus};
+use vcs_core::storage::{AuditEntry, AuditLog, DagStore, ObjectStore};
+use vcs_core::VraiRepository;
+
+/// Minimal Zero Trust channel gate matching Vrai's branchless DAG policy.
+fn promote_channel(
+    repo: &VraiRepository,
+    channels: &mut BTreeMap<String, String>,
+    channel: &str,
+    commit_id: &str,
+) -> Result<(), String> {
+    let commit = repo
+        .db
+        .get_commit(commit_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("missing commit {}", commit_id))?;
+
+    if channel == "verified" || channel == "main" {
+        let sig_ok = verify_envelope(
+            &commit.change_id,
+            &commit.parents,
+            &commit.tree_hash,
+            &commit.author,
+            &commit.message,
+            &commit.provenance,
+        )
+        .map_err(|e| e.to_string())?;
+        if !sig_ok {
+            return Err("blocked: invalid Ed25519 provenance signature".into());
+        }
+        if commit.conflicts.iter().any(|c| !c.resolved) {
+            return Err("blocked: unresolved conflict objects".into());
+        }
+        if commit.provenance.verification != VerificationStatus::Passed {
+            return Err(format!(
+                "blocked: channel {} requires passed verification (got {:?})",
+                channel, commit.provenance.verification
+            ));
+        }
+    }
+
+    channels.insert(channel.to_string(), commit_id.to_string());
+    let _ = repo.db.append_audit(&AuditEntry::new(
+        "promote",
+        "policy-gate",
+        Some(commit_id),
+        &format!("promoted channel {} -> {}", channel, &commit_id[..10]),
+    ));
+    Ok(())
+}
+
+fn temp_repo_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vrai-{}-{}", label, std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("training")).expect("create temp training dir");
+    dir
+}
+
+#[test]
+fn branchless_training_dag_workspaces_and_gated_channels() {
+    let root = temp_repo_dir("branchless-training");
+    let repo = VraiRepository::init(&root).expect("init empty vrai repo");
+
+    // 1. Seed base ML training files (config + manifest + script + 128 KB synthetic weights)
+    let config_path = root.join("training/config.yaml");
+    let weights_path = root.join("training/weights.bin");
+    fs::write(&config_path, "model: mini-transformer\nprecision: fp16\nlearning_rate: 3e-4\n").unwrap();
+    fs::write(root.join("training/dataset_manifest.json"), r#"{"samples": 48200, "shards": 4}"#).unwrap();
+    fs::write(root.join("training/train.py"), "def run_epoch(lr):\n    return {'ok': True, 'lr': lr}\n").unwrap();
+
+    let mut weights = vec![0u8; 128 * 1024];
+    for (i, b) in weights.iter_mut().enumerate() {
+        *b = ((i * 37) ^ (i >> 4)) as u8;
+    }
+    fs::write(&weights_path, &weights).unwrap();
+
+    let m_cfg = repo.ingest_file("training/config.yaml").unwrap();
+    let m_ds = repo.ingest_file("training/dataset_manifest.json").unwrap();
+    let m_py = repo.ingest_file("training/train.py").unwrap();
+    let m_w = repo.ingest_file("training/weights.bin").unwrap();
+    let base_chunks: HashSet<String> = m_w.chunks.iter().map(|c| c.hash.clone()).collect();
+
+    let mut base_tree = BTreeMap::new();
+    base_tree.insert("training/config.yaml".into(), m_cfg.manifest_hash);
+    base_tree.insert("training/dataset_manifest.json".into(), m_ds.manifest_hash);
+    base_tree.insert("training/train.py".into(), m_py.manifest_hash);
+    base_tree.insert("training/weights.bin".into(), m_w.manifest_hash);
+
+    let base_commit = repo
+        .commit_signed(
+            "training: seed base config and 128 KB weights",
+            "human:dev",
+            "bootstrap branchless ML training project",
+            VerificationStatus::Passed,
+            base_tree.clone(),
+        )
+        .unwrap();
+
+    // Lightweight DAG pointers (no Git branches!)
+    let mut workspaces: BTreeMap<String, String> = BTreeMap::new();
+    let mut channels: BTreeMap<String, String> = BTreeMap::new();
+    channels.insert("incoming".into(), base_commit.id.clone());
+    channels.insert("verified".into(), base_commit.id.clone());
+    channels.insert("main".into(), base_commit.id.clone());
+
+    // 2. Concurrent agent workspace 1: unverified LR experiment
+    fs::write(&config_path, "model: mini-transformer\nprecision: fp16\nlearning_rate: 1.5e-3\n").unwrap();
+    let m_lr_cfg = repo.ingest_file("training/config.yaml").unwrap();
+    let mut lr_tree = base_tree.clone();
+    lr_tree.insert("training/config.yaml".into(), m_lr_cfg.manifest_hash);
+
+    let ws_lr = repo
+        .commit_signed(
+            "exp(lr): test aggressive 1.5e-3 schedule",
+            "agent:lr-tuner",
+            "explore aggressive learning rate",
+            VerificationStatus::Unverified,
+            lr_tree,
+        )
+        .unwrap();
+    workspaces.insert("ws:lr-tuner".into(), ws_lr.id.clone());
+
+    // Allowed on untrusted 'incoming', BLOCKED on 'verified'
+    assert!(promote_channel(&repo, &mut channels, "incoming", &ws_lr.id).is_ok());
+    assert!(promote_channel(&repo, &mut channels, "verified", &ws_lr.id).is_err());
+
+    // 3. Concurrent agent workspace 2: verified fp8 run + tiny weights patch (shares FastCDC chunks)
+    fs::write(&config_path, "model: mini-transformer\nprecision: fp8\nlearning_rate: 3e-4\n").unwrap();
+    weights[64 * 1024..64 * 1024 + 12].copy_from_slice(b"VRAI-FP8-OK!");
+    fs::write(&weights_path, &weights).unwrap();
+
+    let m_fp8_cfg = repo.ingest_file("training/config.yaml").unwrap();
+    let m_fp8_w = repo.ingest_file("training/weights.bin").unwrap();
+    let fp8_chunks: HashSet<String> = m_fp8_w.chunks.iter().map(|c| c.hash.clone()).collect();
+    let reused = base_chunks.intersection(&fp8_chunks).count();
+    assert!(reused > 0, "FastCDC must reuse unchanged weight chunks across workspaces");
+
+    let mut fp8_tree = base_tree;
+    fp8_tree.insert("training/config.yaml".into(), m_fp8_cfg.manifest_hash);
+    fp8_tree.insert("training/weights.bin".into(), m_fp8_w.manifest_hash);
+
+    let ws_fp8 = repo
+        .commit_signed(
+            "train(fp8): quantize checkpoint and pass eval gate",
+            "agent:fp8-quant",
+            "quantize checkpoint to fp8",
+            VerificationStatus::Passed,
+            fp8_tree,
+        )
+        .unwrap();
+    workspaces.insert("ws:fp8-quant".into(), ws_fp8.id.clone());
+
+    // 4. Promote verified run cleanly through incoming -> verified -> main
+    assert!(promote_channel(&repo, &mut channels, "incoming", &ws_fp8.id).is_ok());
+    assert!(promote_channel(&repo, &mut channels, "verified", &ws_fp8.id).is_ok());
+    assert!(promote_channel(&repo, &mut channels, "main", &ws_fp8.id).is_ok());
+    assert_eq!(channels.get("main"), Some(&ws_fp8.id));
+    assert_eq!(workspaces.len(), 2);
+
+    // Every stored chunk must pass BLAKE3 integrity verification
+    for h in repo.cas.list_chunks().unwrap() {
+        assert!(repo.cas.get_chunk(&h).is_ok());
+    }
+
+    let _ = fs::remove_dir_all(&root);
 }
 `,
   },

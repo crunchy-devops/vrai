@@ -376,6 +376,7 @@ export function createEmptyRepo(rawName?: string): VraiRepoState {
     keyFingerprint,
     headCommitId: '',
     bookmarks: {},
+    workspaces: { 'ws:dev': '' },
     chunks: {},
     manifests: {},
     commits: {},
@@ -398,6 +399,7 @@ export function createEmptyRepo(rawName?: string): VraiRepoState {
   });
 
   state.headCommitId = root.id;
+  state.workspaces['ws:dev'] = root.id;
   state.auditLog = [
     makeAudit(
       'init',
@@ -426,6 +428,7 @@ export function createInitialRepo(): VraiRepoState {
     keyFingerprint,
     headCommitId: '',
     bookmarks: {},
+    workspaces: {},
     chunks: {},
     manifests: {},
     commits: {},
@@ -510,6 +513,7 @@ export function createInitialRepo(): VraiRepoState {
     timestamp: t2,
   });
   state.headCommitId = c2.id;
+  state.workspaces['ws:dev'] = c2.id;
 
   state.auditLog = [
     makeAudit('init', 'dev@linux', `Initialized .vrai store (key fp: ${keyFingerprint})`, 'ok', c0.id, t0),
@@ -527,6 +531,9 @@ export function loadRepo(): VraiRepoState {
     const parsed = JSON.parse(raw) as VraiRepoState;
     if (!parsed || !parsed.commits || !parsed.headCommitId || !parsed.commits[parsed.headCommitId]) {
       return createInitialRepo();
+    }
+    if (!parsed.workspaces) {
+      parsed.workspaces = { 'ws:dev': parsed.headCommitId };
     }
     return parsed;
   } catch {
@@ -773,6 +780,8 @@ export function checkoutCommit(prevState: VraiRepoState, targetIdOrPrefix: strin
 export function findCommit(state: VraiRepoState, ref: string): DagCommit | undefined {
   if (ref === '@') return state.commits[state.headCommitId];
   if (state.bookmarks[ref]) return state.commits[state.bookmarks[ref]];
+  if (state.workspaces?.[ref]) return state.commits[state.workspaces[ref]];
+  if (state.workspaces?.[`ws:${ref}`]) return state.commits[state.workspaces[`ws:${ref}`]];
   if (state.commits[ref]) return state.commits[ref];
   const matches = Object.values(state.commits).filter(
     (c) => c.id.startsWith(ref) || c.changeId.startsWith(ref) || c.label === ref
@@ -1139,4 +1148,277 @@ export function computeLineDiff(before: string, after: string): Array<{ type: 's
     }
   }
   return result;
+}
+
+/** Moves or creates a lightweight bookmark pointer (no heavy branch checkout lock). */
+export function setBookmark(
+  prevState: VraiRepoState,
+  name: string,
+  ref = '@'
+): { state: VraiRepoState; commit?: DagCommit; error?: string } {
+  const state = cloneState(prevState);
+  const target = findCommit(state, ref);
+  if (!target) {
+    return { state: prevState, error: `commit or pointer not found: ${ref}` };
+  }
+  state.bookmarks[name] = target.id;
+  state.auditLog.unshift(
+    makeAudit('bookmark', 'dev@linux', `Moved bookmark "${name}" -> ${shortHash(target.id, 10)}`, 'ok', target.id)
+  );
+  return { state, commit: target };
+}
+
+/** Creates or moves a lightweight per-agent workspace pointer (ws:<name>). */
+export function setWorkspace(
+  prevState: VraiRepoState,
+  rawName: string,
+  ref = '@'
+): { state: VraiRepoState; workspaceKey?: string; commit?: DagCommit; error?: string } {
+  const state = cloneState(prevState);
+  const key = rawName.startsWith('ws:') ? rawName : `ws:${rawName}`;
+  const target = findCommit(state, ref);
+  if (!target) {
+    return { state: prevState, error: `commit or pointer not found: ${ref}` };
+  }
+  state.workspaces[key] = target.id;
+  state.auditLog.unshift(
+    makeAudit('branch', key, `Pointed workspace ${key} -> ${shortHash(target.id, 10)}`, 'ok', target.id)
+  );
+  return { state, workspaceKey: key, commit: target };
+}
+
+/**
+ * Verification-gated channel promotion (Zero Trust DAG model):
+ * - 'incoming': accepts any DAG node (untrusted scratch/agent proposals)
+ * - 'verified': REQUIRES valid provenance MAC, verification === 'passed', and 0 unresolved conflicts
+ * - 'main':     REQUIRES valid provenance MAC, verification === 'passed', and 0 unresolved conflicts
+ */
+export function promoteChannel(
+  prevState: VraiRepoState,
+  channel: 'incoming' | 'verified' | 'main',
+  ref = '@'
+): { state: VraiRepoState; commit?: DagCommit; error?: string } {
+  const state = cloneState(prevState);
+  const target = findCommit(state, ref);
+  if (!target) {
+    return { state: prevState, error: `commit or pointer not found: ${ref}` };
+  }
+
+  if (channel === 'verified' || channel === 'main') {
+    const sig = verifyCommitProvenance(state, target);
+    const hasConflict = target.conflicts.some((c) => !c.resolved);
+    if (!sig.valid) {
+      return {
+        state: prevState,
+        error: `BLOCKED: ${shortHash(target.id, 10)} has an invalid provenance signature (tampered payload)`,
+      };
+    }
+    if (hasConflict) {
+      return {
+        state: prevState,
+        error: `BLOCKED: ${shortHash(target.id, 10)} contains unresolved conflict tree objects`,
+      };
+    }
+    if (target.provenance.verification !== 'passed') {
+      return {
+        state: prevState,
+        error: `BLOCKED: channel "${channel}" requires verification=passed (found "${target.provenance.verification}")`,
+      };
+    }
+  }
+
+  state.bookmarks[channel] = target.id;
+  state.auditLog.unshift(
+    makeAudit(
+      'promote',
+      'policy-gate',
+      `Promoted channel "${channel}" -> ${shortHash(target.id, 10)} [${target.provenance.verification.toUpperCase()}]`,
+      'ok',
+      target.id
+    )
+  );
+  return { state, commit: target };
+}
+
+export interface TrainingDemoResult {
+  state: VraiRepoState;
+  baseCommit: DagCommit;
+  wsLrCommit: DagCommit;
+  wsFp8Commit: DagCommit;
+  blockedReason: string;
+  weightsStats: ChunkDiffStats;
+}
+
+/**
+ * Builds a complete branchless ML training-files project demonstrating:
+ * 1. Empty repo bootstrap (0 branches)
+ * 2. FastCDC + BLAKE3 ingestion of training scripts + 96 KB weights binary
+ * 3. Two concurrent per-agent workspaces (ws:lr-tuner, ws:fp8-quant) sharing chunks with zero branches
+ * 4. Zero Trust promotion gate blocking an unverified candidate on `incoming`
+ * 5. Promoting the verified signed run cleanly through `verified` -> `main`
+ */
+export function runBranchlessTrainingDemo(): TrainingDemoResult {
+  const state = createEmptyRepo('training-lab');
+  const tBase = nowIso(-1000 * 60 * 12);
+  const tLr = nowIso(-1000 * 60 * 7);
+  const tFp8 = nowIso(-1000 * 60 * 3);
+
+  const trainConfig = `model: mini-transformer-v1
+epochs: 12
+batch_size: 64
+learning_rate: 3e-4
+precision: fp16
+dataset_manifest: training/dataset_manifest.json
+`;
+  const datasetManifest = JSON.stringify(
+    {
+      name: 'vrai-eval-corpus-v1',
+      shards: 4,
+      samples: 48200,
+      license: 'Apache-2.0',
+    },
+    null,
+    2
+  );
+  const trainPy = `"""Minimal training loop for Vrai branchless DAG verification."""
+import json, pathlib
+
+def run_epoch(cfg: dict, epoch: int) -> dict:
+    loss = round(1.8 / (epoch + 1.2), 4)
+    return {"epoch": epoch, "lr": cfg["lr"], "loss": loss, "ok": loss < 0.9}
+
+if __name__ == "__main__":
+    manifest = json.loads(pathlib.Path("training/dataset_manifest.json").read_text())
+    print(f"training on {manifest['samples']} samples")
+`;
+
+  const baseWeights = generateSyntheticBinary(96 * 1024, 'training-weights-base-v1');
+
+  const rootCommit = state.commits[state.headCommitId];
+  const baseTree: Record<string, string> = {};
+
+  const files: Array<{ path: string; bytes: Uint8Array; mode: 'text' | 'binary' }> = [
+    { path: 'training/config.yaml', bytes: textToBytes(trainConfig), mode: 'text' },
+    { path: 'training/dataset_manifest.json', bytes: textToBytes(datasetManifest), mode: 'text' },
+    { path: 'training/train.py', bytes: textToBytes(trainPy), mode: 'text' },
+    { path: 'training/weights.bin', bytes: baseWeights, mode: 'binary' },
+  ];
+
+  for (const f of files) {
+    const { manifest } = ingestBytes(state, f.path, f.bytes, f.mode, tBase);
+    baseTree[f.path] = manifest.manifestHash;
+  }
+
+  const baseCommit = createAndStoreCommit(state, {
+    parents: [rootCommit.id],
+    tree: baseTree,
+    author: 'dev@linux',
+    message: 'training: seed base config, manifest, script, and 96 KB weights',
+    anonymous: false,
+    agentId: 'human:dev',
+    promptHash: blake3Hex('bootstrap branchless ML training project').slice(0, 16),
+    toolTrace: ['vrai.ingest(training/*)', 'pytest(smoke)'],
+    verification: 'passed',
+    compilerOutput: 'eval harness: baseline loss 0.78 (passed)',
+    timestamp: tBase,
+  });
+
+  state.bookmarks['incoming'] = baseCommit.id;
+  state.bookmarks['verified'] = baseCommit.id;
+  state.bookmarks['main'] = baseCommit.id;
+
+  // Agent 1 workspace (unverified experiment): tweaks learning_rate only
+  const lrConfig = trainConfig.replace('learning_rate: 3e-4', 'learning_rate: 1.5e-3 # aggressive lr');
+  const treeLr = { ...baseTree };
+  const ingLr = ingestBytes(state, 'training/config.yaml', textToBytes(lrConfig), 'text', tLr);
+  treeLr['training/config.yaml'] = ingLr.manifest.manifestHash;
+
+  const wsLrCommit = createAndStoreCommit(state, {
+    parents: [baseCommit.id],
+    tree: treeLr,
+    author: 'agent:lr-tuner',
+    message: 'exp(lr): test aggressive 1.5e-3 schedule (unverified)',
+    anonymous: true,
+    agentId: 'agent:lr-tuner',
+    promptHash: blake3Hex('explore faster learning rate warmup').slice(0, 16),
+    toolTrace: ['fs.patch(training/config.yaml)'],
+    verification: 'unverified',
+    compilerOutput: 'eval pending: loss diverged on step 120',
+    timestamp: tLr,
+  });
+  state.workspaces['ws:lr-tuner'] = wsLrCommit.id;
+  state.bookmarks['incoming'] = wsLrCommit.id;
+
+  // Attempt Zero Trust promotion on unverified node -> expected block!
+  const blocked = promoteChannel(state, 'verified', wsLrCommit.id);
+  const blockedReason = blocked.error ?? 'blocked by policy gate';
+
+  // Agent 2 workspace (verified signed run): fp8 config + 18-byte weights patch (high FastCDC chunk reuse!)
+  const fp8Config = trainConfig.replace('precision: fp16', 'precision: fp8');
+  const patchedWeights = mutateBinaryBytes(baseWeights, Math.floor(baseWeights.length * 0.55));
+  const treeFp8 = { ...baseTree };
+  const ingFp8Cfg = ingestBytes(state, 'training/config.yaml', textToBytes(fp8Config), 'text', tFp8);
+  const priorWeightsManifest = state.manifests[baseTree['training/weights.bin']];
+  const ingFp8W = ingestBytes(
+    state,
+    'training/weights.bin',
+    patchedWeights,
+    'binary',
+    tFp8,
+    priorWeightsManifest
+  );
+  treeFp8['training/config.yaml'] = ingFp8Cfg.manifest.manifestHash;
+  treeFp8['training/weights.bin'] = ingFp8W.manifest.manifestHash;
+  state.lastChunkDiff = ingFp8W.stats;
+
+  const wsFp8Commit = createAndStoreCommit(state, {
+    parents: [baseCommit.id],
+    tree: treeFp8,
+    author: 'agent:fp8-quant',
+    message: 'train(fp8): quantize checkpoint and pass eval gate',
+    anonymous: false,
+    agentId: 'agent:fp8-quant',
+    promptHash: blake3Hex('apply fp8 quantization and re-run eval suite').slice(0, 16),
+    toolTrace: ['fs.patch(training/config.yaml)', 'weights.patch(training/weights.bin)', 'eval.suite'],
+    verification: 'passed',
+    compilerOutput: 'eval harness: accuracy 94.2%, latency -31% (passed)',
+    timestamp: tFp8,
+  });
+  state.workspaces['ws:fp8-quant'] = wsFp8Commit.id;
+
+  // Promote verified commit cleanly through gated channels: incoming -> verified -> main
+  state.bookmarks['incoming'] = wsFp8Commit.id;
+  state.bookmarks['verified'] = wsFp8Commit.id;
+  state.bookmarks['main'] = wsFp8Commit.id;
+  state.workspaces['ws:dev'] = wsFp8Commit.id;
+  state.headCommitId = wsFp8Commit.id;
+  syncWorkingFilesFromCommit(state, wsFp8Commit);
+
+  state.auditLog.unshift(
+    makeAudit(
+      'promote',
+      'policy-gate',
+      `Promoted ws:fp8-quant (${shortHash(wsFp8Commit.id, 10)}) -> verified -> main (${ingFp8W.stats.dedupPercent}% chunk reuse)`,
+      'ok',
+      wsFp8Commit.id,
+      tFp8
+    ),
+    makeAudit(
+      'verify',
+      'policy-gate',
+      `Blocked promotion of ws:lr-tuner (${shortHash(wsLrCommit.id, 10)}): unverified`,
+      'warn',
+      wsLrCommit.id,
+      tLr
+    )
+  );
+
+  return {
+    state,
+    baseCommit,
+    wsLrCommit,
+    wsFp8Commit,
+    blockedReason,
+    weightsStats: ingFp8W.stats,
+  };
 }

@@ -55,6 +55,34 @@ Vrai closes both gaps by treating every change as a BLAKE3-addressed, FastCDC-ch
   vrai fsck
   ```
 
+## Branchless DAG Primitives & Training Files Test
+
+Vrai avoids heavy Git-style branches that lock your working tree or create detached-`HEAD` states. Instead, the DAG stays anonymous by default and layers lighter primitives on top of `redb` + FastCDC + BLAKE3:
+
+- **Stable `change_id`**: Tracks one logical intent across rewrites, rebases, and verification re-signs even as the content-addressed BLAKE3 `commit_id` changes.
+- **Bookmarks (`vrai bookmark`)**: O(1) mutable pointers (`name -> commit_id`). `vrai branch` aliases directly to bookmarks for Git familiarity.
+- **Per-Agent Workspaces (`vrai workspace`)**: Isolated pointers (`ws:lr-tuner`, `ws:fp8-quant`) sharing 99% of immutable FastCDC chunks on disk with zero branch locks.
+- **Verification-Gated Channels (`vrai channels` / `vrai promote`)**:
+  - `incoming` — accepts untrusted anonymous/agent runs.
+  - `verified` — requires valid provenance signature, `verification=passed`, and zero unresolved conflicts.
+  - `main` — advances only after passing the Zero Trust gate.
+
+Run the end-to-end **ML training files test** (`training/config.yaml`, `training/dataset_manifest.json`, `training/train.py`, and `training/weights.bin`) directly in the console (or click **05. Branchless training DAG**):
+
+```bash
+vrai training-demo
+vrai channels
+vrai workspace
+vrai log --graph --limit 6
+vrai chunks training/weights.bin
+```
+
+In the exported Rust crate, run the matching integration test:
+
+```bash
+cargo test --test branchless_training
+```
+
 ### On Linux (Rust MVP Crate)
 
 Click **Download Crate** in the app header to export `vrai-rust-mvp.zip`, then see [`install.md`](./install.md) for full Linux build and installation instructions.

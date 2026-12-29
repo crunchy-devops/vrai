@@ -74,6 +74,17 @@ const TEST_SCENARIOS: Array<{
     detail: 'Tamper compiler status on main and catch bad MAC via fsck.',
     commands: ['vrai tamper main', 'vrai verify main', 'vrai fsck'],
   },
+  {
+    id: 'training',
+    title: '05. Branchless training DAG',
+    detail: 'ML training project using workspaces and gated channels (0 branches).',
+    commands: [
+      'vrai training-demo',
+      'vrai channels',
+      'vrai workspace',
+      'vrai log --graph --limit 6',
+    ],
+  },
 ];
 
 export const ConsoleView: React.FC<ConsoleViewProps> = ({

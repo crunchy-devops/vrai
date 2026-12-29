@@ -9,9 +9,13 @@ import {
   generateSyntheticBinary,
   mutateBinaryBytes,
   newWorkingCopy,
+  promoteChannel,
   readFileFromCommit,
   resolveConflict,
+  runBranchlessTrainingDemo,
   runFsck,
+  setBookmark,
+  setWorkspace,
   simulateAgentConflict,
   snapshotWorkingCopy,
   tamperCommit,
@@ -91,6 +95,12 @@ export const VRAI_SUBCOMMANDS = [
   'describe',
   'new',
   'checkout',
+  'bookmark',
+  'branch',
+  'workspace',
+  'promote',
+  'channels',
+  'training-demo',
   'log',
   'show',
   'diff',
@@ -149,6 +159,10 @@ function renderAsciiDag(state: VraiRepoState, limit = 14): ConsoleLine[] {
     const bookmarks = Object.entries(state.bookmarks)
       .filter(([, cid]) => cid === c.id)
       .map(([name]) => name);
+    const workspaces = Object.entries(state.workspaces ?? {})
+      .filter(([name, cid]) => cid === c.id && name !== 'ws:dev')
+      .map(([name]) => name);
+    const ptrs = [...bookmarks, ...workspaces];
 
     const glyph = isHead ? '@' : isConflict ? '×' : c.parents.length > 1 ? '◆' : '○';
     const glyphTone: ConsoleSegment['tone'] = isConflict
@@ -174,8 +188,8 @@ function renderAsciiDag(state: VraiRepoState, limit = 14): ConsoleLine[] {
     if (isConflict) {
       headerSegs.push({ text: ' [CONFLICT]', tone: 'red' });
     }
-    if (bookmarks.length > 0) {
-      headerSegs.push({ text: `  (${bookmarks.join(', ')})`, tone: 'green' });
+    if (ptrs.length > 0) {
+      headerSegs.push({ text: `  (${ptrs.join(', ')})`, tone: 'green' });
     }
     if (isHead) {
       headerSegs.push({ text: '  <-- working copy', tone: 'muted' });
@@ -440,6 +454,13 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         textLine('  vrai mutate <path>                Patch 18 bytes inside binary & measure chunk reuse'),
         textLine('  vrai chunks <path>                List FastCDC chunk boundaries, shards, and sizes'),
         textLine('  vrai stats                        Show raw vs deduplicated vs compressed store sizes'),
+        textLine(''),
+        textLine('Branchless DAG Primitives (No Git Branches):', 'blue'),
+        textLine('  vrai bookmark [name] [ref]        List or move lightweight bookmark pointers (O(1) ref)'),
+        textLine('  vrai workspace [name] [ref]       List or point per-agent ws:<name> sandbox pointer'),
+        textLine('  vrai channels                     Show incoming / verified / main gated channel pointers'),
+        textLine('  vrai promote <channel> [ref]      Promote node through Zero Trust gate (incoming|verified|main)'),
+        textLine('  vrai training-demo                Run branchless ML training-files project test end-to-end'),
         textLine(''),
         textLine('Zero Trust Provenance & Multi-Agent Conflicts:', 'blue'),
         textLine('  vrai conflict-demo                Simulate two concurrent agents conflicting on src/auth.rs'),
@@ -1037,6 +1058,159 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
           textLine(`  Combined CDC + zstd savings:      ${savings}%`, 'green'),
           textLine(`  Unique chunks in .vrai/objects:   ${fsck.chunksChecked}`, 'muted'),
           textLine(`  Signing key fingerprint:          ${currentState.keyFingerprint}`, 'muted'),
+        ],
+      };
+    }
+
+    case 'bookmark':
+    case 'branch': {
+      const name = rest[0];
+      const ref = rest[1] ?? '@';
+      const lines: ConsoleLine[] = [promptLine];
+      if (sub === 'branch') {
+        lines.push(
+          textLine('Note: Vrai is branchless — aliasing `vrai branch` to lightweight DAG bookmarks.', 'muted')
+        );
+      }
+      if (!name) {
+        const entries = Object.entries(currentState.bookmarks);
+        lines.push(textLine(`Bookmarks & Channels (${entries.length}):`, 'bold'));
+        if (entries.length === 0) {
+          lines.push(textLine('  (none yet — DAG nodes are anonymous until bookmarked)', 'muted'));
+        } else {
+          for (const [k, cid] of entries.sort()) {
+            const c = currentState.commits[cid];
+            lines.push(
+              makeLine(
+                { text: `  ${k.padEnd(16)} -> `, tone: 'green' },
+                { text: `${shortHash(cid, 10)}  `, tone: 'blue' },
+                { text: c ? verificationTag(c.provenance.verification) : '', tone: c ? verificationTone(c.provenance.verification) : 'muted' },
+                { text: c ? `  ${c.message}` : '', tone: 'muted' }
+              )
+            );
+          }
+        }
+        return { nextState: currentState, lines };
+      }
+      const res = setBookmark(currentState, name, ref);
+      if (res.error || !res.commit) {
+        return { nextState: currentState, lines: [...lines, textLine(res.error ?? 'error', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          ...lines,
+          textLine(`Bookmark "${name}" -> ${shortHash(res.commit.id, 10)} (O(1) pointer update, 0 files copied)`, 'green'),
+        ],
+      };
+    }
+
+    case 'workspace': {
+      const name = rest[0];
+      const ref = rest[1] ?? '@';
+      if (!name) {
+        const entries = Object.entries(currentState.workspaces ?? {});
+        return {
+          nextState: currentState,
+          lines: [
+            promptLine,
+            textLine(`Agent Workspaces (${entries.length}) — shared FastCDC CAS:`, 'bold'),
+            ...entries.sort().map(([k, cid]) => {
+              const c = currentState.commits[cid];
+              return makeLine(
+                { text: `  ${k.padEnd(18)} -> `, tone: 'blue' },
+                { text: `${shortHash(cid, 10)}  `, tone: 'plain' },
+                { text: c ? `chg:${c.changeId.slice(0, 8)}  ` : '', tone: 'muted' },
+                { text: c ? c.message : '', tone: 'muted' }
+              );
+            }),
+          ],
+        };
+      }
+      const res = setWorkspace(currentState, name, ref);
+      if (res.error || !res.commit || !res.workspaceKey) {
+        return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'error', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          promptLine,
+          textLine(
+            `Workspace ${res.workspaceKey} -> ${shortHash(res.commit.id, 10)} (zero branch lock, shared chunks)`,
+            'green'
+          ),
+        ],
+      };
+    }
+
+    case 'channels': {
+      const order = ['incoming', 'verified', 'main'] as const;
+      return {
+        nextState: currentState,
+        lines: [
+          promptLine,
+          textLine('Verification-Gated Channels (Zero Trust DAG Policy):', 'bold'),
+          ...order.map((ch) => {
+            const cid = currentState.bookmarks[ch];
+            const c = cid ? currentState.commits[cid] : undefined;
+            const gate = ch === 'incoming' ? 'untrusted allowed' : 'requires sig OK + passed + 0 conflicts';
+            return makeLine(
+              { text: `  ${ch.padEnd(10)}  `, tone: ch === 'main' ? 'green' : ch === 'verified' ? 'blue' : 'amber' },
+              { text: cid ? shortHash(cid, 10) : '(unset)   ', tone: cid ? 'plain' : 'muted' },
+              { text: `  [${gate}]`, tone: 'muted' },
+              { text: c ? `  ${c.message}` : '', tone: 'plain' }
+            );
+          }),
+        ],
+      };
+    }
+
+    case 'promote': {
+      const chRaw = rest[0];
+      const ref = rest[1] ?? '@';
+      if (chRaw !== 'incoming' && chRaw !== 'verified' && chRaw !== 'main') {
+        return {
+          nextState: currentState,
+          lines: [promptLine, textLine('usage: vrai promote <incoming|verified|main> [commit|change-id|ws:name]', 'red')],
+        };
+      }
+      const res = promoteChannel(currentState, chRaw, ref);
+      if (res.error || !res.commit) {
+        return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'blocked', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          promptLine,
+          textLine(
+            `[PROMOTED] channel "${chRaw}" -> ${shortHash(res.commit.id, 10)} [${res.commit.provenance.verification.toUpperCase()}]`,
+            'green'
+          ),
+          textLine(`  change_id: ${res.commit.changeId} · agent: ${res.commit.provenance.agentId}`, 'muted'),
+        ],
+      };
+    }
+
+    case 'training-demo': {
+      const demo = runBranchlessTrainingDemo();
+      return {
+        nextState: demo.state,
+        lines: [
+          promptLine,
+          textLine('Branchless DAG Test — ML Training Files Project (training-lab)', 'bold'),
+          textLine('  0 heavy Git branches created · 4 files ingested via FastCDC + BLAKE3', 'muted'),
+          textLine(''),
+          textLine('1. Base training commit (signed & verified):', 'blue'),
+          textLine(`   ${shortHash(demo.baseCommit.id, 10)}  chg:${demo.baseCommit.changeId.slice(0, 8)}  training/{config.yaml,dataset_manifest.json,train.py,weights.bin}`),
+          textLine('2. Spawned 2 concurrent per-agent workspaces (shared CAS chunks):', 'blue'),
+          textLine(`   ws:lr-tuner   -> ${shortHash(demo.wsLrCommit.id, 10)}  [UNVERIFIED]  incoming channel`),
+          textLine(`   ws:fp8-quant  -> ${shortHash(demo.wsFp8Commit.id, 10)}  [VERIFIED]    weights dedup: ${demo.weightsStats.dedupPercent}% (${demo.weightsStats.reusedChunks}/${demo.weightsStats.totalChunks} chunks reused)`),
+          textLine('3. Zero Trust gate check on unverified ws:lr-tuner:', 'amber'),
+          textLine(`   ${demo.blockedReason}`, 'red'),
+          textLine('4. Promoted verified ws:fp8-quant through gated channels:', 'green'),
+          textLine(`   incoming -> verified -> main = ${shortHash(demo.wsFp8Commit.id, 10)} [VERIFIED]`, 'green'),
+          textLine(''),
+          textLine('Inspect with: vrai log --graph   ·   vrai workspace   ·   vrai channels   ·   vrai chunks training/weights.bin', 'muted'),
         ],
       };
     }
