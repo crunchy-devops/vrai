@@ -85,6 +85,16 @@ const TEST_SCENARIOS: Array<{
       'vrai channels',
     ],
   },
+  {
+    id: 'ignore-secrets',
+    title: '06. Ignore, Secrets & skills.md',
+    detail: 'Test .vrignore, hard secret denylist, inline token scan & protected skills.md gate.',
+    commands: [
+      'vrai ignore-demo',
+      'vrai ignore',
+      'vrai audit --limit 10',
+    ],
+  },
 ];
 
 export const ConsoleView: React.FC<ConsoleViewProps> = ({
@@ -195,13 +205,24 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
     });
     const path = editingFile.path;
     setEditingFile(null);
-    onRepoChange(snap.state, {
-      id: `ed-${Date.now()}`,
-      segments: [
-        { text: `[editor] saved ${path} (${formatBytes(bytes.length)}) -> `, tone: 'muted' },
-        { text: `auto-snapshot @ ${shortHash(snap.commit.id, 10)}`, tone: 'green' },
-      ],
-    });
+    if (snap.blockedPaths.length > 0) {
+      const b = snap.blockedPaths[0];
+      onRepoChange(snap.state, {
+        id: `ed-${Date.now()}`,
+        segments: [
+          { text: `[SECURITY BLOCK] ${path}: `, tone: 'red' },
+          { text: `${b.reason} (reverted to last clean snapshot)`, tone: 'muted' },
+        ],
+      });
+    } else {
+      onRepoChange(snap.state, {
+        id: `ed-${Date.now()}`,
+        segments: [
+          { text: `[editor] saved ${path} (${formatBytes(bytes.length)}) -> `, tone: 'muted' },
+          { text: `auto-snapshot @ ${shortHash(snap.commit.id, 10)}`, tone: 'green' },
+        ],
+      });
+    }
     inputRef.current?.focus();
   };
 

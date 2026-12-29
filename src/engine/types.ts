@@ -40,6 +40,22 @@ export interface PolicyConfig {
   requirePoValidated: boolean;
   sonarImage: string;
   scannerImage: string;
+  protectedPaths: string[];
+}
+
+export type IgnoreDecision =
+  | 'allow'
+  | 'ignored-vrignore'
+  | 'blocked-secret-path'
+  | 'blocked-secret-content';
+
+export interface IgnoreCheckResult {
+  path: string;
+  allowed: boolean;
+  decision: IgnoreDecision;
+  matchedRule?: string;
+  isProtectedGovernance: boolean;
+  reason: string;
 }
 
 export type RoleKeyMap = Record<AttestationKind, string>;
@@ -147,6 +163,8 @@ export interface AuditEntry {
     | 'bookmark'
     | 'promote'
     | 'attest'
+    | 'ignore'
+    | 'security-block'
     | 'fsck';
   actor: string;
   commitId?: string;

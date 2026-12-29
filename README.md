@@ -130,7 +130,31 @@ In the exported Rust crate, run the matching integration test:
 cargo test --test branchless_training
 ```
 
+## Ignore Rules (`.vrignore`), Secret Blocking & `skills.md` Governance
+
+Because Vrai auto-snapshots working-copy changes into a lock-free DAG, it enforces a **3-layer ingestion and governance guard**:
+
+1. **Immutable Zero Trust Secret Denylist & Content Scanner** (cannot be overridden even if an agent edits `.vrignore`): hard-blocks `.vrai/**`, `.env*`, `*.key`, `*.pem`, credentials, and inline leaked tokens (`SONAR_TOKEN=squ_...`, PEM private keys, `AKIA...`, `ghp_...`) before any bytes reach the BLAKE3 chunk store.
+2. **Repo-Tracked `.vrignore`**: skips ephemeral build caches and logs (`target/`, `node_modules/`, `__pycache__/`, `*.log`, `*.o`) while keeping large binaries (`training/weights.bin`, `*.uml`) tracked natively via FastCDC + `zstd`.
+3. **Protected Governance Paths (`skills.md`, `.vrignore`, `policy.toml`, `docs/pinerung-uml/**`)**: tracked inside the DAG for exact behavioral provenance, and protected so any modification automatically requires a signed `human` (PO) attestation before promotion to `verified` or `main`.
+
+Run the interactive **Ignore, Secrets & `skills.md` training demo** in the console (or click **06. Ignore, Secrets & skills.md**):
+
+```bash
+vrai ignore-demo
+vrai ignore
+vrai ignore-check .env
+vrai ignore-check skills/pinerung-coder/skills.md
+```
+
+Or run the matching Rust integration test:
+
+```bash
+cargo test --test ignore_and_secrets
+```
+
 ### On Linux (Rust MVP Crate & Docker SonarQube)
 
-Click **Download Crate** in the app header to export `vrai-rust-mvp.zip` (including `policy.toml`, `docker-compose.sonarqube.yml`, `sonar-project.properties`, and `docs/pinerung-uml/`), then see [`install.md`](./install.md) for Linux build, installation, and SonarQube container instructions.
+Click **Download Crate** in the app header to export `vrai-rust-mvp.zip` (including `.vrignore`, `skills/pinerung-coder/skills.md`, `policy.toml`, `docker-compose.sonarqube.yml`, `sonar-project.properties`, and `docs/pinerung-uml/`), then see [`install.md`](./install.md) for Linux build, installation, and SonarQube container instructions.
+
 

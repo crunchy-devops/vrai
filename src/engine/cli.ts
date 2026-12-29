@@ -1,5 +1,7 @@
 import { base64ToBytes, blake3Hex, bytesToBase64, formatBytes, shortHash, textToBytes } from './crypto';
 import {
+  DEFAULT_VRIGNORE_TEXT,
+  HARD_SECRET_DENYLIST,
   POLICY_TOML_TEXT,
   attachAttestation,
   checkoutCommit,
@@ -7,16 +9,19 @@ import {
   computeLineDiff,
   createEmptyRepo,
   createInitialRepo,
+  evaluateFileIngestionPolicy,
   evaluatePolicyGate,
   findCommit,
   generateSyntheticBinary,
   mutateBinaryBytes,
   newWorkingCopy,
+  parseVrignoreLines,
   promoteChannel,
   readFileFromCommit,
   resolveConflict,
   runBranchlessTrainingDemo,
   runFsck,
+  runIgnoreTrainingDemo,
   runRagUmlReview,
   runSonarDockerScan,
   setBookmark,
@@ -119,6 +124,9 @@ export const VRAI_SUBCOMMANDS = [
   'sonar-scan',
   'rag-review',
   'training-demo',
+  'ignore',
+  'ignore-check',
+  'ignore-demo',
   'log',
   'show',
   'diff',
@@ -296,6 +304,27 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
       updatedAt: new Date().toISOString(),
     };
     const snap = snapshotWorkingCopy(draft, { reason: `echo > ${cleanPath}`, actor: 'human:dev' });
+    if (snap.blockedPaths.length > 0) {
+      const b = snap.blockedPaths[0];
+      return {
+        nextState: snap.state,
+        lines: [
+          promptLine,
+          textLine(`[SECURITY BLOCK] ${b.path}: ${b.reason}`, 'red'),
+          textLine(`  0 bytes written to BLAKE3 CAS · logged to immutable audit trail`, 'muted'),
+        ],
+      };
+    }
+    if (snap.ignoredPaths.length > 0) {
+      const ig = snap.ignoredPaths[0];
+      return {
+        nextState: snap.state,
+        lines: [
+          promptLine,
+          textLine(`[IGNORED] ${ig.path}: ${ig.reason}`, 'amber'),
+        ],
+      };
+    }
     return {
       nextState: snap.state,
       lines: [
@@ -415,6 +444,20 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
       };
     }
     const snap = snapshotWorkingCopy(draft, { reason: `touch ${path}`, actor: 'human:dev' });
+    if (snap.blockedPaths.length > 0) {
+      const b = snap.blockedPaths[0];
+      return {
+        nextState: snap.state,
+        lines: [promptLine, textLine(`[SECURITY BLOCK] ${b.path}: ${b.reason}`, 'red')],
+      };
+    }
+    if (snap.ignoredPaths.length > 0) {
+      const ig = snap.ignoredPaths[0];
+      return {
+        nextState: snap.state,
+        lines: [promptLine, textLine(`[IGNORED] ${ig.path}: ${ig.reason}`, 'amber')],
+      };
+    }
     return {
       nextState: snap.state,
       lines: [promptLine, textLine(`created ${path} (auto-snapshot @ ${shortHash(snap.commit.id, 10)})`, 'green')],
@@ -484,6 +527,11 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         textLine('  vrai channels                     Show incoming / verified / main gated channel pointers'),
         textLine('  vrai promote <channel> [ref]      Promote node through policy.toml attestation gate'),
         textLine('  vrai training-demo                Run full Option B Pinerung training-files test'),
+        textLine(''),
+        textLine('Ignore Rules (.vrignore), Secret Blocking & skills.md Governance:', 'blue'),
+        textLine('  vrai ignore                       Show .vrignore rules, hard secret denylist & protected paths'),
+        textLine('  vrai ignore-check <path>          Test whether a path is allowed, ignored, blocked, or protected'),
+        textLine('  vrai ignore-demo                  Run training demo for .vrignore, secrets & skills.md governance'),
         textLine(''),
         textLine('Zero Trust Provenance & Multi-Agent Conflicts:', 'blue'),
         textLine('  vrai conflict-demo                Simulate two concurrent agents conflicting on src/auth.rs'),
@@ -818,8 +866,29 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
       }
 
       const snap = snapshotWorkingCopy(draft, { reason: `ingest ${targetPath}`, actor: 'human:dev' });
+      if (snap.blockedPaths.length > 0) {
+        const b = snap.blockedPaths[0];
+        return {
+          nextState: snap.state,
+          lines: [
+            promptLine,
+            textLine(`[SECURITY BLOCK] ${b.path}: ${b.reason}`, 'red'),
+            textLine('  0 chunks stored in .vrai/objects/ · recorded in audit log', 'muted'),
+          ],
+        };
+      }
+      if (snap.ignoredPaths.length > 0) {
+        const ig = snap.ignoredPaths[0];
+        return {
+          nextState: snap.state,
+          lines: [promptLine, textLine(`[IGNORED] ${ig.path}: ${ig.reason}`, 'amber')],
+        };
+      }
       const mHash = snap.commit.tree[targetPath];
       const manifest = snap.state.manifests[mHash];
+      if (!manifest) {
+        return { nextState: snap.state, lines: [promptLine, textLine(`ingest skipped for ${targetPath}`, 'amber')] };
+      }
       const stat = snap.stats.find((s) => s.path === targetPath);
 
       const totalComp = manifest.chunks.reduce((acc, c) => acc + (snap.state.chunks[c.hash]?.compressedSize ?? c.length), 0);
@@ -1401,6 +1470,122 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
           textLine(`   incoming -> verified -> main = ${shortHash(demo.wsFp8Commit.id, 10)} (4/4 distinct keys OK)`, 'green'),
           textLine(''),
           textLine('Inspect: vrai attestations   ·   vrai policy   ·   vrai channels   ·   vrai log --graph', 'muted'),
+        ],
+      };
+    }
+
+    case 'ignore': {
+      const vrignoreContent = currentState.workingFiles['.vrignore']?.content ?? DEFAULT_VRIGNORE_TEXT;
+      const rules = parseVrignoreLines(vrignoreContent);
+      const protectedPaths = currentState.policy.protectedPaths ?? [];
+      return {
+        nextState: currentState,
+        lines: [
+          promptLine,
+          textLine('Vrai 3-Layer Ingestion & Governance Policy', 'bold'),
+          textLine(''),
+          textLine('Layer 1 — Immutable Zero Trust Secret Denylist (cannot be overridden):', 'red'),
+          textLine(`  ${HARD_SECRET_DENYLIST.join('  ')}`, 'plain'),
+          textLine('  + inline content scanner: PEM private keys, SONAR_TOKEN / squ_*, sk-*, AKIA*, ghp_*', 'muted'),
+          textLine(''),
+          textLine(`Layer 2 — Repo .vrignore rules (${currentState.workingFiles['.vrignore'] ? 'tracked in @' : 'default ruleset'}):`, 'amber'),
+          textLine(`  ${rules.join('  ')}`, 'plain'),
+          textLine('  Note: large binaries (training/weights.bin, *.uml) stay tracked via FastCDC + zstd.', 'muted'),
+          textLine(''),
+          textLine('Layer 3 — Protected Governance Paths (edits require human PO attestation):', 'blue'),
+          textLine(`  ${protectedPaths.join('  ')}`, 'plain'),
+        ],
+      };
+    }
+
+    case 'ignore-check': {
+      const target = rest[0]?.replace(/^\.\//, '');
+      if (!target) {
+        return { nextState: currentState, lines: [promptLine, textLine('usage: vrai ignore-check <path>', 'red')] };
+      }
+      const existing = currentState.workingFiles[target];
+      const res = evaluateFileIngestionPolicy(
+        currentState,
+        target,
+        existing && existing.mode === 'text' ? existing.content : undefined
+      );
+      const badge =
+        res.decision === 'allow'
+          ? res.isProtectedGovernance
+            ? '[ALLOWED · PROTECTED GOVERNANCE]'
+            : '[ALLOWED]'
+          : res.decision === 'ignored-vrignore'
+            ? '[IGNORED · .vrignore]'
+            : '[HARD BLOCKED · SECRET]';
+      const tone: ConsoleSegment['tone'] =
+        res.decision === 'allow'
+          ? res.isProtectedGovernance
+            ? 'blue'
+            : 'green'
+          : res.decision === 'ignored-vrignore'
+            ? 'amber'
+            : 'red';
+      return {
+        nextState: currentState,
+        lines: [
+          promptLine,
+          makeLine({ text: `${badge} `, tone }, { text: res.path, tone: 'bold' }),
+          textLine(`  ${res.reason}`, 'muted'),
+        ],
+      };
+    }
+
+    case 'ignore-demo': {
+      const demo = runIgnoreTrainingDemo();
+      return {
+        nextState: demo.state,
+        lines: [
+          promptLine,
+          textLine('Vrai Training Demo — .vrignore, Hard Secret Blocker & skills.md Governance', 'bold'),
+          textLine(
+            `  repo: ${demo.state.repoName} · base commit ${shortHash(demo.baseCommit.id, 10)} · skills.md hash: ${demo.skillsHash}`,
+            'muted'
+          ),
+          textLine(''),
+          textLine('1. Ephemeral build noise (.vrignore -> skipped, 0 BLAKE3 chunks stored):', 'amber'),
+          ...demo.ignoredAttempts.map((r) =>
+            textLine(`   [IGNORED]  ${r.path.padEnd(26)} matched "${r.matchedRule}"`, 'amber')
+          ),
+          textLine(''),
+          textLine('2. Secret files (built-in Zero Trust denylist -> HARD BLOCKED, cannot be overridden):', 'red'),
+          ...demo.blockedSecretPathAttempts.map((r) =>
+            textLine(`   [BLOCKED]  ${r.path.padEnd(26)} rule "${r.matchedRule}" -> 0 bytes in CAS`, 'red')
+          ),
+          textLine(''),
+          textLine('3. Secret token snuck inside normal code (training/train.py -> inline content scan):', 'red'),
+          textLine(
+            `   [BLOCKED]  ${demo.blockedSecretContentAttempt.path.padEnd(26)} ${demo.blockedSecretContentAttempt.reason}`,
+            'red'
+          ),
+          textLine(''),
+          textLine('4. Large binary ML weights (training/weights.bin -> NOT ignored, FastCDC deduplicated):', 'green'),
+          textLine(
+            `   [ALLOWED]  training/weights.bin        ${demo.weightsStats.dedupPercent}% dedup (${demo.weightsStats.reusedChunks}/${demo.weightsStats.totalChunks} chunks reused)`,
+            'green'
+          ),
+          textLine(''),
+          textLine('5. Agent edits protected skills/pinerung-coder/skills.md (anti-self-approval gate):', 'blue'),
+          textLine(
+            `   ws:trainer-01 (${shortHash(demo.tamperAttemptCommit.id, 10)}) passed compiler + sonarqube + rag-review`,
+            'plain'
+          ),
+          textLine(
+            `   verified gate BEFORE PO sign-off: [BLOCKED] ${demo.governanceBlockedReport.reasons.join('; ')}`,
+            'red'
+          ),
+          textLine(
+            `   verified gate AFTER  PO human sig: [${demo.governanceAfterHumanReport.allowed ? 'ALLOWED' : 'BLOCKED'}] (4/4 distinct signers)`,
+            'green'
+          ),
+          textLine(''),
+          textLine('Try interactively:', 'muted'),
+          textLine('  echo "SONAR_TOKEN=squ_secret_99123" > .env     ·   vrai ignore-check target/app.o', 'muted'),
+          textLine('  vrai ignore-check skills/pinerung-coder/skills.md  ·   vrai audit --limit 10', 'muted'),
         ],
       };
     }

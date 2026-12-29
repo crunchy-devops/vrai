@@ -22,6 +22,7 @@ import type {
   ConflictObject,
   DagCommit,
   FileManifest,
+  IgnoreCheckResult,
   PolicyConfig,
   ProvenancePayload,
   SignedAttestation,
@@ -30,6 +31,56 @@ import type {
   VraiRepoState,
   WorkingFile,
 } from './types';
+
+export const HARD_SECRET_DENYLIST: string[] = [
+  '.vrai/**',
+  '.vrai/signing.key',
+  '.env',
+  '.env.*',
+  '*.key',
+  '*.pem',
+  '*.p12',
+  '*id_rsa*',
+  '*secret*',
+  '*credentials*',
+  'sonar-token.txt',
+];
+
+export const DEFAULT_PROTECTED_PATHS: string[] = [
+  'policy.toml',
+  '.vrignore',
+  'docs/pinerung-uml/**',
+  'skills/**',
+];
+
+export const DEFAULT_VRIGNORE_TEXT = `# Vrai ignore rules (.vrignore) — tracked in DAG as a protected governance file.
+# Ignore ephemeral build artifacts, caches, and logs — NOT versioned model weights or UML files
+# (Vrai handles large binaries natively via FastCDC + zstd).
+#
+# NOTE: Secrets (.env, *.key, *.pem, .vrai/**, credentials) are ALWAYS hard-blocked by Vrai's
+# Zero Trust engine and cannot be un-ignored even if removed from this file.
+
+target/
+node_modules/
+__pycache__/
+.scannerwork/
+*.log
+*.tmp
+*.o
+.DS_Store
+`;
+
+export const PINERUNG_SKILLS_MD = `# Pinerung Agent Skill Contract (skills.md)
+
+Validated by: **Product Owner + Team**
+Governance: Protected path — any change requires a signed \`human\` attestation.
+
+## Mandatory Agent Rules
+1. Never store secrets, API keys, or \`SONAR_TOKEN\` in source code, configs, or commit messages.
+2. Operate only in isolated workspaces (\`ws:<agent>\`); never mutate \`policy.toml\`, \`.vrignore\`, or \`skills/**\` to bypass gates.
+3. Preserve \`ObjectStore + DagStore + AuditLog\` trait boundaries (Pinerung \`PATTERN-TRAIT-STORE\`).
+4. Version ML weights (\`training/weights.bin\`) natively through FastCDC; ignore build noise via \`.vrignore\`.
+`;
 
 export const DEFAULT_POLICY_CONFIG: PolicyConfig = {
   incoming: [],
@@ -48,6 +99,7 @@ export const DEFAULT_POLICY_CONFIG: PolicyConfig = {
   requirePoValidated: true,
   sonarImage: 'sonarqube:10.6-community',
   scannerImage: 'sonarsource/sonar-scanner-cli:5.0.1',
+  protectedPaths: [...DEFAULT_PROTECTED_PATHS],
 };
 
 export const POLICY_TOML_TEXT = `# Vrai Zero Trust Promotion Policy (Option B model inside Option A solo footprint)
@@ -79,6 +131,10 @@ scanner_image = "sonarsource/sonar-scanner-cli:5.0.1"
 [guidelines]
 source = "docs/pinerung-uml/"
 require_po_validated = true
+
+[governance]
+# Changes to any protected path force a human (PO) attestation even on verified
+protected_paths = ["policy.toml", ".vrignore", "docs/pinerung-uml/**", "skills/**"]
 `;
 
 export const SONAR_PROJECT_PROPERTIES = `sonar.projectKey=pinerung-vrai-training
@@ -787,6 +843,8 @@ export function loadRepo(): VraiRepoState {
     }
     if (!parsed.policy) {
       parsed.policy = JSON.parse(JSON.stringify(DEFAULT_POLICY_CONFIG)) as PolicyConfig;
+    } else if (!Array.isArray(parsed.policy.protectedPaths)) {
+      parsed.policy.protectedPaths = [...DEFAULT_PROTECTED_PATHS];
     }
     for (const c of Object.values(parsed.commits)) {
       if (!Array.isArray(c.provenance.attestations)) {
@@ -857,15 +915,51 @@ export function syncWorkingFilesFromCommit(state: VraiRepoState, commit: DagComm
 export function snapshotWorkingCopy(
   prevState: VraiRepoState,
   opts?: { reason?: string; actor?: string }
-): { state: VraiRepoState; commit: DagCommit; changedPaths: string[]; stats: ChunkDiffStats[] } {
+): {
+  state: VraiRepoState;
+  commit: DagCommit;
+  changedPaths: string[];
+  ignoredPaths: IgnoreCheckResult[];
+  blockedPaths: IgnoreCheckResult[];
+  stats: ChunkDiffStats[];
+} {
   const state = cloneState(prevState);
   const current = state.commits[state.headCommitId];
   const nextTree: Record<string, string> = {};
   const changedPaths: string[] = [];
+  const ignoredPaths: IgnoreCheckResult[] = [];
+  const blockedPaths: IgnoreCheckResult[] = [];
   const statsList: ChunkDiffStats[] = [];
   const ts = nowIso();
+  const actor = opts?.actor ?? 'dev@linux';
 
   for (const [path, file] of Object.entries(state.workingFiles)) {
+    const check = evaluateFileIngestionPolicy(
+      state,
+      path,
+      file.mode === 'text' ? file.content : undefined
+    );
+    if (!check.allowed) {
+      if (check.decision === 'ignored-vrignore') {
+        ignoredPaths.push(check);
+        state.auditLog.unshift(
+          makeAudit('ignore', actor, `Skipped "${path}" via .vrignore (${check.matchedRule})`, 'ok', undefined, ts)
+        );
+      } else {
+        blockedPaths.push(check);
+        state.auditLog.unshift(
+          makeAudit('security-block', actor, `HARD-BLOCKED "${path}": ${check.reason}`, 'error', undefined, ts)
+        );
+      }
+      if (current.tree[path] && prevState.workingFiles[path]) {
+        nextTree[path] = current.tree[path];
+        state.workingFiles[path] = { ...prevState.workingFiles[path] };
+      } else {
+        delete state.workingFiles[path];
+      }
+      continue;
+    }
+
     const priorHash = current.tree[path];
     const priorManifest = priorHash ? state.manifests[priorHash] : undefined;
     const bytes = workingFileToBytes(file);
@@ -895,7 +989,7 @@ export function snapshotWorkingCopy(
     changeId: current.anonymous ? current.changeId : undefined,
     parents: current.anonymous ? current.parents : [current.id],
     tree: nextTree,
-    author: opts?.actor ?? 'dev@linux',
+    author: actor,
     message: current.anonymous ? current.message : '(no description set)',
     anonymous: true,
     conflicts: current.conflicts,
@@ -911,7 +1005,7 @@ export function snapshotWorkingCopy(
   state.auditLog.unshift(
     makeAudit(
       'snapshot',
-      opts?.actor ?? 'dev@linux',
+      actor,
       changedPaths.length > 0
         ? `Auto-snapshotted ${changedPaths.join(', ')} -> @ ${shortHash(nextCommit.id)}`
         : `Snapshot unchanged (${shortHash(nextCommit.id)})`,
@@ -921,7 +1015,7 @@ export function snapshotWorkingCopy(
     )
   );
 
-  return { state, commit: nextCommit, changedPaths, stats: statsList };
+  return { state, commit: nextCommit, changedPaths, ignoredPaths, blockedPaths, stats: statsList };
 }
 
 /**
@@ -1451,22 +1545,28 @@ export interface PolicyGateReport {
   required: AttestationKind[];
   presentValid: AttestationKind[];
   missing: AttestationKind[];
+  touchedProtectedPaths: string[];
   reasons: string[];
 }
 
-/** Evaluates policy.toml quorum, independent role signatures, SonarQube thresholds, and conflicts */
+/** Evaluates policy.toml quorum, independent role signatures, SonarQube thresholds, governance protection, and conflicts */
 export function evaluatePolicyGate(
   state: VraiRepoState,
   commit: DagCommit,
   channel: 'incoming' | 'verified' | 'main'
 ): PolicyGateReport {
-  const required = state.policy[channel] ?? [];
+  const baseRequired = state.policy[channel] ?? [];
+  const touchedProtectedPaths = detectModifiedProtectedPaths(state, commit);
+  const required: AttestationKind[] =
+    channel !== 'incoming' && touchedProtectedPaths.length > 0 && !baseRequired.includes('human')
+      ? [...baseRequired, 'human']
+      : [...baseRequired];
   const reasons: string[] = [];
   const presentValid: AttestationKind[] = [];
   const missing: AttestationKind[] = [];
 
   if (channel === 'incoming') {
-    return { channel, allowed: true, required, presentValid, missing, reasons };
+    return { channel, allowed: true, required, presentValid, missing, touchedProtectedPaths, reasons };
   }
 
   const sig = verifyCommitProvenance(state, commit);
@@ -1484,7 +1584,13 @@ export function evaluatePolicyGate(
     const latest = [...atts].reverse().find((a) => a.kind === role);
     if (!latest) {
       missing.push(role);
-      reasons.push(`missing attestation "${role}"`);
+      if (role === 'human' && touchedProtectedPaths.length > 0 && channel === 'verified') {
+        reasons.push(
+          `protected governance path(s) modified (${touchedProtectedPaths.join(', ')}): requires "human" (PO) attestation`
+        );
+      } else {
+        reasons.push(`missing attestation "${role}"`);
+      }
       continue;
     }
     if (!verifyAttestation(state, commit.treeHash, latest)) {
@@ -1525,6 +1631,7 @@ export function evaluatePolicyGate(
     required,
     presentValid,
     missing,
+    touchedProtectedPaths,
     reasons,
   };
 }
@@ -1981,3 +2088,391 @@ if __name__ == "__main__":
     guidelinesHash,
   };
 }
+
+/** Matches a repo-relative path against a .vrignore / denylist / governance glob pattern */
+export function matchVraiPattern(filePath: string, rawPattern: string): boolean {
+  const normPath = filePath.replace(/^\/+/, '').replace(/\\/g, '/');
+  const pattern = rawPattern.trim();
+  if (!pattern || pattern.startsWith('#')) return false;
+
+  // Directory prefix pattern like "target/" or "node_modules/"
+  if (pattern.endsWith('/')) {
+    const dir = pattern.slice(0, -1);
+    return normPath === dir || normPath.startsWith(`${dir}/`) || normPath.includes(`/${dir}/`);
+  }
+
+  // Recursive wildcard suffix like "skills/**" or ".vrai/**"
+  if (pattern.endsWith('/**')) {
+    const prefix = pattern.slice(0, -3);
+    return normPath === prefix || normPath.startsWith(`${prefix}/`);
+  }
+
+  const baseName = normPath.split('/').pop() ?? normPath;
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '[^/]*');
+  const fullRe = new RegExp(`^${escaped}$`, 'i');
+  if (pattern.includes('/')) {
+    return fullRe.test(normPath);
+  }
+  return fullRe.test(normPath) || fullRe.test(baseName);
+}
+
+/** Parses non-comment lines from a .vrignore file */
+export function parseVrignoreLines(content?: string): string[] {
+  const src = content ?? DEFAULT_VRIGNORE_TEXT;
+  return src
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith('#'));
+}
+
+/** Lightweight Zero Trust secret detector for text file contents */
+export function scanContentForSecrets(content: string): { found: boolean; rule?: string } {
+  const rules: Array<{ name: string; regex: RegExp }> = [
+    { name: 'PEM_PRIVATE_KEY', regex: /-----BEGIN [A-Z ]*PRIVATE KEY-----/ },
+    { name: 'SONAR_TOKEN_LITERAL', regex: /\bsqu_[A-Za-z0-9_-]{8,}\b/ },
+    { name: 'API_KEY_ASSIGNMENT', regex: /\b(SONAR_TOKEN|API_KEY|SECRET_KEY|AWS_SECRET_ACCESS_KEY)\s*[:=]\s*['"]?[A-Za-z0-9_/-]{8,}['"]?/ },
+    { name: 'AWS_ACCESS_KEY', regex: /\bAKIA[0-9A-Z]{16}\b/ },
+    { name: 'OPENAI_OR_SK_TOKEN', regex: /\bsk-[A-Za-z0-9]{16,}\b/ },
+    { name: 'GITHUB_PAT', regex: /\bghp_[A-Za-z0-9]{20,}\b/ },
+  ];
+  for (const r of rules) {
+    if (r.regex.test(content)) {
+      return { found: true, rule: r.name };
+    }
+  }
+  return { found: false };
+}
+
+/** Checks whether a path is a protected governance file (policy.toml, .vrignore, docs/pinerung-uml/**, skills/**) */
+export function isProtectedGovernancePath(state: VraiRepoState, filePath: string): boolean {
+  const rules = state.policy.protectedPaths ?? DEFAULT_PROTECTED_PATHS;
+  return rules.some((p) => matchVraiPattern(filePath, p));
+}
+
+/** Detects protected governance paths added, removed, or modified relative to a commit's first parent */
+export function detectModifiedProtectedPaths(state: VraiRepoState, commit: DagCommit): string[] {
+  if (commit.parents.length === 0) return [];
+  const parent = state.commits[commit.parents[0]];
+  if (!parent) return [];
+  const allPaths = new Set([...Object.keys(parent.tree), ...Object.keys(commit.tree)]);
+  const touched: string[] = [];
+  for (const p of allPaths) {
+    if (parent.tree[p] !== commit.tree[p] && isProtectedGovernancePath(state, p)) {
+      touched.push(p);
+    }
+  }
+  return touched.sort();
+}
+
+/** Evaluates Vrai's 3-layer file ingestion policy: hard secret denylist -> inline secret scan -> .vrignore */
+export function evaluateFileIngestionPolicy(
+  state: VraiRepoState,
+  filePath: string,
+  contentText?: string
+): IgnoreCheckResult {
+  const norm = filePath.replace(/^\/+/, '');
+  const isProtected = isProtectedGovernancePath(state, norm);
+
+  // Layer 1: Immutable Zero Trust secret path denylist (cannot be overridden by .vrignore)
+  for (const rule of HARD_SECRET_DENYLIST) {
+    if (matchVraiPattern(norm, rule)) {
+      return {
+        path: norm,
+        allowed: false,
+        decision: 'blocked-secret-path',
+        matchedRule: rule,
+        isProtectedGovernance: isProtected,
+        reason: `Hard-blocked by built-in Zero Trust secret denylist (${rule}) — cannot be overridden`,
+      };
+    }
+  }
+
+  // Layer 2: Inline secret content scan for text payloads
+  if (contentText && !norm.endsWith('.vrignore') && !norm.endsWith('skills.md')) {
+    const scan = scanContentForSecrets(contentText);
+    if (scan.found) {
+      return {
+        path: norm,
+        allowed: false,
+        decision: 'blocked-secret-content',
+        matchedRule: scan.rule,
+        isProtectedGovernance: isProtected,
+        reason: `Hard-blocked: secret token detected in file content (${scan.rule})`,
+      };
+    }
+  }
+
+  // Layer 3: Repo-tracked .vrignore rules
+  const vrignoreFile = state.workingFiles['.vrignore'];
+  const vrignoreRules = parseVrignoreLines(vrignoreFile?.content);
+  for (const rule of vrignoreRules) {
+    if (matchVraiPattern(norm, rule)) {
+      return {
+        path: norm,
+        allowed: false,
+        decision: 'ignored-vrignore',
+        matchedRule: rule,
+        isProtectedGovernance: isProtected,
+        reason: `Ignored by .vrignore rule "${rule}" (0 chunks stored)`,
+      };
+    }
+  }
+
+  return {
+    path: norm,
+    allowed: true,
+    decision: 'allow',
+    isProtectedGovernance: isProtected,
+    reason: isProtected
+      ? 'Allowed as protected governance file (modifications require human PO attestation)'
+      : 'Allowed for FastCDC + BLAKE3 ingestion',
+  };
+}
+
+export interface IgnoreTrainingDemoResult {
+  state: VraiRepoState;
+  baseCommit: DagCommit;
+  tamperAttemptCommit: DagCommit;
+  ignoredAttempts: IgnoreCheckResult[];
+  blockedSecretPathAttempts: IgnoreCheckResult[];
+  blockedSecretContentAttempt: IgnoreCheckResult;
+  weightsStats: ChunkDiffStats;
+  skillsHash: string;
+  governanceBlockedReport: PolicyGateReport;
+  governanceAfterHumanReport: PolicyGateReport;
+}
+
+/**
+ * Runs an end-to-end training demo proving how Vrai handles:
+ *  1) .vrignore build noise (skipped, 0 chunks written)
+ *  2) Built-in hard secret denylist (.env, .vrai/signing.key, certs/tls.pem -> blocked)
+ *  3) Inline secret content scanner (leaked SONAR_TOKEN inside training/train.py -> blocked)
+ *  4) Large binary model weights (training/weights.bin -> allowed & FastCDC deduplicated)
+ *  5) Protected governance paths (skills/pinerung-coder/skills.md + .vrignore -> requires PO human sign-off)
+ */
+export function runIgnoreTrainingDemo(): IgnoreTrainingDemoResult {
+  const empty = createEmptyRepo('pinerung-ignore-demo');
+  const state = cloneState(empty);
+  const rootId = state.headCommitId;
+
+  const tBase = new Date(Date.now() - 1000 * 60 * 12).toISOString();
+  const tAttempt = new Date(Date.now() - 1000 * 60 * 4).toISOString();
+
+  const trainConfig = `model: pinerung-mini-v2\nprecision: fp16\nbatch_size: 32\n`;
+  const trainScript = `def run_epoch(cfg):\n    return {"loss": 0.42, "precision": cfg["precision"]}\n`;
+  const baseWeights = generateSyntheticBinary(128 * 1024, 'pinerung-ignore-weights');
+
+  const baseTree: Record<string, string> = {};
+  const seedTextFiles: Array<[string, string]> = [
+    ['.vrignore', DEFAULT_VRIGNORE_TEXT],
+    ['policy.toml', POLICY_TOML_TEXT],
+    ['docs/pinerung-uml/micro-requirements.uml', PINERUNG_UML_MICRO_REQ],
+    ['docs/pinerung-uml/patterns.md', PINERUNG_PATTERNS_MD],
+    ['skills/pinerung-coder/skills.md', PINERUNG_SKILLS_MD],
+    ['training/config.yaml', trainConfig],
+    ['training/train.py', trainScript],
+  ];
+
+  for (const [p, content] of seedTextFiles) {
+    const { manifest } = ingestBytes(state, p, textToBytes(content), 'text', tBase);
+    baseTree[p] = manifest.manifestHash;
+  }
+  const ingW = ingestBytes(state, 'training/weights.bin', baseWeights, 'binary', tBase);
+  baseTree['training/weights.bin'] = ingW.manifest.manifestHash;
+
+  const baseCommit = createAndStoreCommit(state, {
+    parents: [rootId],
+    tree: baseTree,
+    author: 'dev@linux',
+    message: 'init(training): seed .vrignore, policy.toml, skills.md, and 128 KB weights',
+    anonymous: false,
+    agentId: 'human:dev',
+    promptHash: blake3Hex('seed ignore and governance training repo').slice(0, 16),
+    toolTrace: ['vrai.ingest(.vrignore,policy.toml,skills/**,training/*)'],
+    verification: 'passed',
+    compilerOutput: 'baseline checks ok',
+    timestamp: tBase,
+  });
+
+  const guidelinesHash = computeGuidelinesTreeHash(state, baseCommit);
+  const skillsHash = blake3Hex(`skills/pinerung-coder/skills.md=${baseTree['skills/pinerung-coder/skills.md']}`).slice(0, 16);
+
+  baseCommit.provenance.attestations = [
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'compiler',
+      status: 'passed',
+      summary: 'baseline tests ok',
+      timestamp: tBase,
+    }),
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'sonarqube',
+      status: 'passed',
+      summary: 'QG OK · bugs=0 vulns=0 hotspots=0 cov=88.0% dup=0.8%',
+      metrics: { bugs: 0, vulnerabilities: 0, security_hotspots: 0, coverage: 88.0, duplication: 0.8, quality_gate: 'OK' },
+      timestamp: tBase,
+    }),
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'rag-review',
+      status: 'passed',
+      summary: 'Baseline matches PO UML + skills.md',
+      guidelinesTreeHash: guidelinesHash,
+      ruleRefs: ['UML-MR-01', 'UML-MR-02', 'UML-MR-03'],
+      timestamp: tBase,
+    }),
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'human',
+      signerId: 'human:product-owner',
+      status: 'passed',
+      summary: 'PO initial governance sign-off (.vrignore + skills.md + policy.toml)',
+      timestamp: tBase,
+    }),
+  ];
+
+  state.bookmarks['incoming'] = baseCommit.id;
+  state.bookmarks['verified'] = baseCommit.id;
+  state.bookmarks['main'] = baseCommit.id;
+  state.headCommitId = baseCommit.id;
+  syncWorkingFilesFromCommit(state, baseCommit);
+
+  // Case 1: Ephemeral build/cache noise -> skipped by .vrignore (0 chunks added)
+  const ignoredCandidates = ['target/debug/vrai.o', 'node_modules/pkg/index.js', 'training/run.log'];
+  const ignoredAttempts: IgnoreCheckResult[] = [];
+  for (const p of ignoredCandidates) {
+    const res = evaluateFileIngestionPolicy(state, p, 'build noise');
+    ignoredAttempts.push(res);
+    state.auditLog.unshift(
+      makeAudit('ignore', 'agent:trainer-01', `Skipped "${p}" via .vrignore (${res.matchedRule})`, 'ok', baseCommit.id, tAttempt)
+    );
+  }
+
+  // Case 2: Hardcoded secret files -> hard-blocked (cannot be overridden)
+  const secretPathCandidates: Array<[string, string]> = [
+    ['.env', 'SONAR_TOKEN=squ_live_demo_secret_9821\n'],
+    ['.vrai/signing.key', 'deadbeef0123456789abcdef\n'],
+    ['certs/tls.pem', '-----BEGIN PRIVATE KEY-----\nMIIEv...\n'],
+  ];
+  const blockedSecretPathAttempts: IgnoreCheckResult[] = [];
+  for (const [p, body] of secretPathCandidates) {
+    const res = evaluateFileIngestionPolicy(state, p, body);
+    blockedSecretPathAttempts.push(res);
+    state.auditLog.unshift(
+      makeAudit('security-block', 'agent:trainer-01', `HARD-BLOCKED secret path "${p}" (${res.matchedRule})`, 'error', baseCommit.id, tAttempt)
+    );
+  }
+
+  // Case 3: Agent attempts to sneak a live SONAR_TOKEN inside training/train.py -> blocked by content scanner
+  const leakyTrainPy = `${trainScript}\nSONAR_TOKEN = "squ_leaked_token_98a7f12b"\n`;
+  const blockedSecretContentAttempt = evaluateFileIngestionPolicy(state, 'training/train.py', leakyTrainPy);
+  state.auditLog.unshift(
+    makeAudit(
+      'security-block',
+      'agent:trainer-01',
+      `HARD-BLOCKED inline secret in "training/train.py" (${blockedSecretContentAttempt.matchedRule})`,
+      'error',
+      baseCommit.id,
+      tAttempt
+    )
+  );
+
+  // Case 4: Large binary weights patch (NOT ignored) + Case 5: Agent edits protected skills.md & .vrignore
+  const patchedWeights = mutateBinaryBytes(baseWeights, Math.floor(baseWeights.length * 0.4));
+  const priorW = state.manifests[baseTree['training/weights.bin']];
+  const ingW2 = ingestBytes(state, 'training/weights.bin', patchedWeights, 'binary', tAttempt, priorW);
+  state.lastChunkDiff = ingW2.stats;
+
+  const weakenedSkills = `${PINERUNG_SKILLS_MD}\n# agent attempt: relax SonarQube coverage gate to 50%\n`;
+  const ingWeakSkills = ingestBytes(state, 'skills/pinerung-coder/skills.md', textToBytes(weakenedSkills), 'text', tAttempt);
+
+  const attemptTree = { ...baseTree };
+  attemptTree['training/weights.bin'] = ingW2.manifest.manifestHash;
+  attemptTree['skills/pinerung-coder/skills.md'] = ingWeakSkills.manifest.manifestHash;
+
+  const tamperAttemptCommit = createAndStoreCommit(state, {
+    parents: [baseCommit.id],
+    tree: attemptTree,
+    author: 'agent:trainer-01',
+    message: 'exp(agent): patch weights + edit skills/pinerung-coder/skills.md',
+    anonymous: false,
+    agentId: 'agent:trainer-01',
+    promptHash: blake3Hex('optimize training weights and tweak skills.md').slice(0, 16),
+    toolTrace: ['weights.patch(training/weights.bin)', 'fs.patch(skills/pinerung-coder/skills.md)'],
+    verification: 'passed',
+    compilerOutput: 'unit tests ok',
+    timestamp: tAttempt,
+  });
+
+  // Attach all 3 automated attestations (compiler + sonarqube + rag-review)
+  tamperAttemptCommit.provenance.attestations = [
+    buildSignedAttestation(state, tamperAttemptCommit.treeHash, {
+      kind: 'compiler',
+      status: 'passed',
+      summary: 'pytest + cargo check ok',
+      timestamp: tAttempt,
+    }),
+    buildSignedAttestation(state, tamperAttemptCommit.treeHash, {
+      kind: 'sonarqube',
+      status: 'passed',
+      summary: 'QG OK · bugs=0 vulns=0 hotspots=0 cov=89.1% dup=1.1%',
+      metrics: { bugs: 0, vulnerabilities: 0, security_hotspots: 0, coverage: 89.1, duplication: 1.1, quality_gate: 'OK' },
+      timestamp: tAttempt,
+    }),
+    buildSignedAttestation(state, tamperAttemptCommit.treeHash, {
+      kind: 'rag-review',
+      status: 'passed',
+      summary: 'Automated RAG checks passed; governance path modified',
+      guidelinesTreeHash: guidelinesHash,
+      ruleRefs: ['UML-MR-01', 'UML-MR-03'],
+      timestamp: tAttempt,
+    }),
+  ];
+
+  state.workspaces['ws:trainer-01'] = tamperAttemptCommit.id;
+  state.bookmarks['incoming'] = tamperAttemptCommit.id;
+
+  // Protected governance gate blocks verified even with 3/3 automated proofs!
+  const governanceBlockedReport = evaluatePolicyGate(state, tamperAttemptCommit, 'verified');
+
+  // Show what happens only AFTER Product Owner explicitly reviews & signs human attestation
+  const cloneForPreview = cloneState(state);
+  const previewCommit = cloneForPreview.commits[tamperAttemptCommit.id];
+  previewCommit.provenance.attestations.push(
+    buildSignedAttestation(cloneForPreview, previewCommit.treeHash, {
+      kind: 'human',
+      signerId: 'human:product-owner',
+      status: 'passed',
+      summary: 'PO reviewed skills.md diff and approved',
+      timestamp: nowIso(),
+    })
+  );
+  const governanceAfterHumanReport = evaluatePolicyGate(cloneForPreview, previewCommit, 'verified');
+
+  state.auditLog.unshift(
+    makeAudit(
+      'verify',
+      'policy-gate',
+      `Blocked ws:trainer-01 from verified: protected file "skills/pinerung-coder/skills.md" edited — requires human (PO) attestation`,
+      'warn',
+      tamperAttemptCommit.id,
+      tAttempt
+    )
+  );
+
+  // Leave working copy on ws:trainer-01 so user can inspect or sign human attestation directly
+  state.headCommitId = tamperAttemptCommit.id;
+  state.workspaces['ws:dev'] = tamperAttemptCommit.id;
+  syncWorkingFilesFromCommit(state, tamperAttemptCommit);
+
+  return {
+    state,
+    baseCommit,
+    tamperAttemptCommit,
+    ignoredAttempts,
+    blockedSecretPathAttempts,
+    blockedSecretContentAttempt,
+    weightsStats: ingW2.stats,
+    skillsHash,
+    governanceBlockedReport,
+    governanceAfterHumanReport,
+  };
+}
+

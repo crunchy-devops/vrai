@@ -112,6 +112,18 @@ Run the Option B multi-attestation & Pinerung UML training integration test (\`c
 \`\`\`bash
 cargo test --test branchless_training
 \`\`\`
+
+## Ignore Rules (\`.vrignore\`), Secret Blocking & \`skills.md\` Governance
+
+- **Layer 1 (Hard Secret Denylist + Content Scan)**: Always blocks \`.env*\`, \`.vrai/**\`, \`*.key\`, \`*.pem\`, credentials, and inline tokens (\`SONAR_TOKEN=squ_...\`, PEM keys, \`AKIA...\`) — cannot be overridden by \`.vrignore\`.
+- **Layer 2 (\`.vrignore\`)**: Skips ephemeral build caches (\`target/\`, \`node_modules/\`, \`*.log\`, \`*.o\`) while keeping versioned binaries (\`training/weights.bin\`) deduplicated via FastCDC + \`zstd\`.
+- **Layer 3 (Protected Governance Paths)**: Edits to \`policy.toml\`, \`.vrignore\`, \`docs/pinerung-uml/**\`, or \`skills/**\` (\`skills/pinerung-coder/skills.md\`) require a signed \`human\` (PO) attestation.
+
+Run the ignore & secret-blocking integration test:
+
+\`\`\`bash
+cargo test --test ignore_and_secrets
+\`\`\`
 `,
   },
   {
@@ -258,6 +270,7 @@ zstd.workspace = true
     content: `pub mod blake3_cas;
 pub mod dag;
 pub mod fastcdc_chunker;
+pub mod ignore;
 pub mod provenance;
 pub mod redb_store;
 pub mod storage;
@@ -1476,9 +1489,217 @@ fn option_b_multi_attestation_pinerung_training_gate() {
 `,
   },
   {
+    path: 'crates/vcs-core/src/ignore.rs',
+    language: 'rust',
+    summary: '3-layer ingestion guard: built-in hard secret denylist, inline secret scanner, .vrignore matching, and protected governance paths.',
+    content: `/// Built-in immutable Zero Trust secret denylist — cannot be overridden by .vrignore.
+pub const HARD_SECRET_DENYLIST: &[&str] = &[
+    ".vrai/",
+    ".env",
+    ".env.",
+    ".key",
+    ".pem",
+    ".p12",
+    "id_rsa",
+    "secret",
+    "credentials",
+    "sonar-token.txt",
+];
+
+/// Protected governance paths — modifying them escalates the gate to require a human (PO) attestation.
+pub const DEFAULT_PROTECTED_PATHS: &[&str] = &[
+    "policy.toml",
+    ".vrignore",
+    "docs/pinerung-uml/",
+    "skills/",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IngestionDecision {
+    Allow,
+    IgnoredByVrignore(String),
+    BlockedSecretPath(String),
+    BlockedSecretContent(String),
+}
+
+pub fn is_protected_governance_path(path: &str) -> bool {
+    let norm = path.trim_start_matches('/');
+    DEFAULT_PROTECTED_PATHS.iter().any(|p| {
+        if p.ends_with('/') {
+            norm.starts_with(p)
+        } else {
+            norm == *p
+        }
+    })
+}
+
+pub fn scan_content_for_secrets(content: &str) -> Option<&'static str> {
+    if content.contains("-----BEGIN ") && content.contains("PRIVATE KEY-----") {
+        return Some("PEM_PRIVATE_KEY");
+    }
+    if content.contains("squ_") {
+        return Some("SONAR_TOKEN_LITERAL");
+    }
+    if content.contains("AKIA") {
+        return Some("AWS_ACCESS_KEY");
+    }
+    if content.contains("ghp_") {
+        return Some("GITHUB_PAT");
+    }
+    None
+}
+
+pub fn evaluate_ingestion(path: &str, content: Option<&str>, vrignore_rules: &[&str]) -> IngestionDecision {
+    let norm = path.trim_start_matches('/');
+    let lower = norm.to_ascii_lowercase();
+    let file_name = lower.rsplit('/').next().unwrap_or(&lower);
+
+    // Layer 1: Hard secret denylist (cannot be bypassed)
+    if lower.starts_with(".vrai/")
+        || file_name == ".env"
+        || file_name.starts_with(".env.")
+        || file_name.ends_with(".key")
+        || file_name.ends_with(".pem")
+        || file_name.ends_with(".p12")
+        || file_name.contains("id_rsa")
+        || file_name.contains("secret")
+        || file_name.contains("credentials")
+        || file_name == "sonar-token.txt"
+    {
+        return IngestionDecision::BlockedSecretPath(norm.to_string());
+    }
+
+    // Layer 2: Inline secret content scan
+    if let Some(body) = content {
+        if !norm.ends_with(".vrignore") && !norm.ends_with("skills.md") {
+            if let Some(rule) = scan_content_for_secrets(body) {
+                return IngestionDecision::BlockedSecretContent(rule.to_string());
+            }
+        }
+    }
+
+    // Layer 3: Repo-tracked .vrignore rules
+    for raw in vrignore_rules {
+        let rule = raw.trim();
+        if rule.is_empty() || rule.starts_with('#') {
+            continue;
+        }
+        if let Some(dir) = rule.strip_suffix('/') {
+            if norm == dir || norm.starts_with(&format!("{}/", dir)) || norm.contains(&format!("/{}/", dir)) {
+                return IngestionDecision::IgnoredByVrignore(rule.to_string());
+            }
+        } else if let Some(ext) = rule.strip_prefix('*') {
+            if file_name.ends_with(ext) {
+                return IngestionDecision::IgnoredByVrignore(rule.to_string());
+            }
+        } else if norm == rule || file_name == rule {
+            return IngestionDecision::IgnoredByVrignore(rule.to_string());
+        }
+    }
+
+    IngestionDecision::Allow
+}
+`,
+  },
+  {
+    path: 'crates/vcs-core/tests/ignore_and_secrets.rs',
+    language: 'rust',
+    summary: 'Training integration test verifying .vrignore build noise skipping, hard secret blocking, inline token detection, and protected skills.md governance.',
+    content: `use vcs_core::ignore::{evaluate_ingestion, is_protected_governance_path, IngestionDecision};
+
+#[test]
+fn vrignore_secrets_and_skills_governance() {
+    let vrignore = &["target/", "node_modules/", "*.log", "*.o"];
+
+    // 1. Ephemeral build noise is skipped by .vrignore
+    assert!(matches!(
+        evaluate_ingestion("target/debug/vrai.o", None, vrignore),
+        IngestionDecision::IgnoredByVrignore(_)
+    ));
+    assert!(matches!(
+        evaluate_ingestion("training/run.log", None, vrignore),
+        IngestionDecision::IgnoredByVrignore(_)
+    ));
+
+    // 2. Hardcoded secret paths are ALWAYS blocked (even with empty .vrignore)
+    assert!(matches!(
+        evaluate_ingestion(".env", Some("SONAR_TOKEN=squ_1234567890"), &[]),
+        IngestionDecision::BlockedSecretPath(_)
+    ));
+    assert!(matches!(
+        evaluate_ingestion(".vrai/signing.key", Some("deadbeef"), &[]),
+        IngestionDecision::BlockedSecretPath(_)
+    ));
+    assert!(matches!(
+        evaluate_ingestion("certs/tls.pem", Some("-----BEGIN PRIVATE KEY-----"), &[]),
+        IngestionDecision::BlockedSecretPath(_)
+    ));
+
+    // 3. Inline secret snuck into normal code is caught by content scanner
+    assert!(matches!(
+        evaluate_ingestion(
+            "training/train.py",
+            Some("TOKEN = 'squ_leaked_token_98a7f12b'"),
+            vrignore
+        ),
+        IngestionDecision::BlockedSecretContent(_)
+    ));
+
+    // 4. Versioned binary weights and protected skills.md are ALLOWED into DAG
+    assert_eq!(
+        evaluate_ingestion("training/weights.bin", None, vrignore),
+        IngestionDecision::Allow
+    );
+    assert_eq!(
+        evaluate_ingestion("skills/pinerung-coder/skills.md", Some("# skills"), vrignore),
+        IngestionDecision::Allow
+    );
+
+    // 5. Governance paths require human PO sign-off when modified
+    assert!(is_protected_governance_path("skills/pinerung-coder/skills.md"));
+    assert!(is_protected_governance_path(".vrignore"));
+    assert!(is_protected_governance_path("policy.toml"));
+    assert!(!is_protected_governance_path("training/weights.bin"));
+}
+`,
+  },
+  {
+    path: '.vrignore',
+    language: 'properties',
+    summary: 'Repo-tracked ignore rules for ephemeral build caches & logs (keeps binaries/weights tracked via FastCDC).',
+    content: `# Vrai ignore rules (.vrignore) — tracked as a protected governance file.
+# Secrets (.env, *.key, *.pem, .vrai/**) are ALWAYS hard-blocked by Vrai's Zero Trust engine.
+
+target/
+node_modules/
+__pycache__/
+.scannerwork/
+*.log
+*.tmp
+*.o
+.DS_Store
+`,
+  },
+  {
+    path: 'skills/pinerung-coder/skills.md',
+    language: 'markdown',
+    summary: 'PO/Team-validated agent skill contract tracked in Vrai DAG as a protected governance file.',
+    content: `# Pinerung Agent Skill Contract (skills.md)
+
+Validated by: **Product Owner + Team**
+Governance: Protected path — any modification requires a signed \`human\` attestation.
+
+## Mandatory Agent Rules
+1. Never store secrets, API keys, or \`SONAR_TOKEN\` in source code, configs, or commit messages.
+2. Operate only in isolated workspaces (\`ws:<agent>\`); never edit \`policy.toml\`, \`.vrignore\`, or \`skills/**\` to bypass gates.
+3. Preserve \`ObjectStore + DagStore + AuditLog\` trait boundaries (Pinerung \`PATTERN-TRAIT-STORE\`).
+4. Version ML weights (\`training/weights.bin\`) natively via FastCDC; ignore build noise via \`.vrignore\`.
+`,
+  },
+  {
     path: 'policy.toml',
     language: 'toml',
-    summary: 'Zero Trust promotion policy defining required attestations for verified and main plus SonarQube thresholds.',
+    summary: 'Zero Trust promotion policy defining required attestations for verified and main, SonarQube thresholds, and protected governance paths.',
     content: `# Vrai Zero Trust Promotion Policy (Option B model inside Option A solo footprint)
 [gates.incoming]
 required = []
@@ -1506,6 +1727,10 @@ scanner_image = "sonarsource/sonar-scanner-cli:5.0.1"
 [guidelines]
 source = "docs/pinerung-uml/"
 require_po_validated = true
+
+[governance]
+# Edits to protected paths escalate verified to require a human (PO) attestation
+protected_paths = ["policy.toml", ".vrignore", "docs/pinerung-uml/**", "skills/**"]
 `,
   },
   {
