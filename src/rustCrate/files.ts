@@ -224,6 +224,7 @@ cargo test --test branchless_training
 - **\`zstd\` compile error**: Install \`pkg-config\` and \`libzstd-dev\`.
 - **\`vrai: command not found\`**: Confirm \`~/.local/bin\` (or \`/usr/local/bin\`) is in \`$PATH\`.
 - **SonarQube exits on Linux**: Check \`vm.max_map_count\` (\`sudo sysctl -w vm.max_map_count=262144\`) if Elasticsearch bootstrap fails.
+- **\`npm error code ERESOLVE\` (esbuild / vite)**: Ensure \`package.json\` uses \`"esbuild": "^0.28.0"\` (matching \`vite@8.4.6\` and \`tsx@4.21.0\`), or on an older copy run \`npm install --legacy-peer-deps\`.
 `,
   },
   {

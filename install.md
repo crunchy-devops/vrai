@@ -172,4 +172,5 @@ sudo rm -f /usr/local/bin/vrai
 - **zstd compile error**: Install `pkg-config` and `libzstd-dev` (`sudo apt install -y pkg-config libzstd-dev`).
 - **`vrai: command not found`**: Check `echo $PATH` and confirm `~/.local/bin` (or `/usr/local/bin`) is listed.
 - **SonarQube exits during startup on Linux**: Raise `vm.max_map_count` (`sudo sysctl -w vm.max_map_count=262144`) so Elasticsearch boots cleanly.
+- **`npm error code ERESOLVE` (esbuild / vite) when running `npm install`**: Make sure `package.json` has `"esbuild": "^0.28.0"` (matching `vite@8.4.6` and `tsx@4.21.0`), or on an older copy run `npm install --legacy-peer-deps` before `npm run dev`.
 
