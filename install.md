@@ -1,0 +1,122 @@
+# Installing Vrai on Linux
+
+This guide covers building and installing the **Vrai (VeRsioning AI)** solo-monolith Rust MVP (`vcs-core` + `vrai-cli`) from the exported `vrai-rust-mvp.zip` workspace on Linux.
+
+## 1. Prerequisites
+
+- **Linux x86_64 or arm64** (Ubuntu, Debian, Fedora, Arch, Alpine, WSL2)
+- **Rust toolchain** (1.75 or newer, 2021 edition) via `rustup`
+- **C toolchain & headers** (`gcc`/`clang`, `pkg-config`, `libzstd-dev` or bundled build via `zstd-sys`)
+
+Install system packages on Debian/Ubuntu:
+
+```bash
+sudo apt update
+sudo apt install -y build-essential pkg-config curl unzip
+```
+
+Install Rust if not already installed:
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+source "$HOME/.cargo/env"
+rustc --version
+cargo --version
+```
+
+## 2. Extract and Test the Crate
+
+Click **Download Crate** inside the Vrai web app to download `vrai-rust-mvp.zip`, then unpack and run the test suite:
+
+```bash
+unzip vrai-rust-mvp.zip
+cd vrai-rust-mvp
+cargo test --workspace
+```
+
+## 3. Build and Install the `vrai` Binary
+
+Compile the optimized release binary:
+
+```bash
+cargo build --release --bin vrai
+```
+
+Install it for your current user (`~/.local/bin`):
+
+```bash
+mkdir -p ~/.local/bin
+cp target/release/vrai ~/.local/bin/vrai
+chmod +x ~/.local/bin/vrai
+```
+
+Ensure `~/.local/bin` is on your `PATH` (add this line to `~/.bashrc` or `~/.zshrc` if needed):
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Or install system-wide:
+
+```bash
+sudo install -m 0755 target/release/vrai /usr/local/bin/vrai
+```
+
+Confirm installation:
+
+```bash
+vrai --help
+```
+
+## 4. Create Your First Empty Repository
+
+```bash
+mkdir ~/my-project && cd ~/my-project
+vrai init
+vrai status
+```
+
+`vrai init` creates:
+
+- `.vrai/store.redb` — embedded ACID B-tree for commits, manifests, refs, and audit logs
+- `.vrai/objects/` — sharded BLAKE3 content-addressable chunk store (`<2-hex>/<hash>.zst`)
+- `.vrai/signing.key` — local Ed25519 private signing key for commit provenance
+
+> Keep `.vrai/signing.key` private and out of shared remotes.
+
+## 5. Basic Linux Workflow
+
+```bash
+# Ingest a source file or large binary via FastCDC + zstd + BLAKE3
+vrai ingest ./model.bin
+
+# Create a signed commit with Zero Trust provenance
+vrai commit -m "feat: add initial model" --agent human:dev --verify passed
+
+# Inspect the DAG and signature status
+vrai log --graph
+
+# Inspect the immutable audit trail
+vrai audit --limit 10
+
+# Run a full Merkle integrity and Ed25519 signature audit
+vrai fsck
+```
+
+## 6. Updating or Uninstalling
+
+To upgrade after modifying or re-downloading the crate, re-run `cargo build --release --bin vrai` and overwrite `~/.local/bin/vrai` (or `/usr/local/bin/vrai`).
+
+To uninstall:
+
+```bash
+rm -f ~/.local/bin/vrai
+# or, if installed system-wide:
+sudo rm -f /usr/local/bin/vrai
+```
+
+## Troubleshooting
+
+- **`error: linker 'cc' not found`**: Install `build-essential` (Debian/Ubuntu) or `gcc` (Fedora/Arch).
+- **zstd compile error**: Install `pkg-config` and `libzstd-dev` (`sudo apt install -y pkg-config libzstd-dev`).
+- **`vrai: command not found`**: Check `echo $PATH` and confirm `~/.local/bin` (or `/usr/local/bin`) is listed.

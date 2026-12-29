@@ -1,0 +1,6 @@
+{
+  "name": "Vrai — VeRsioning AI",
+  "description": "Local-first cryptographic version control MVP for Linux featuring BLAKE3 content-addressable storage, FastCDC variable chunking, a lock-free commit DAG, and signed agent provenance.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
