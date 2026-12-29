@@ -3,10 +3,12 @@ import {
   blake3Hex,
   blake3KeyedHex,
   bytesToBase64,
+  canonicalAttestationMessage,
   canonicalProvenanceMessage,
   computeManifestHash,
   computeTreeHash,
   deriveKeyFingerprint,
+  deriveRoleKeys,
   estimateZstdCompressedSize,
   fastCdcSlice,
   generateSigningKeyHex,
@@ -14,17 +16,148 @@ import {
   textToBytes,
 } from './crypto';
 import type {
+  AttestationKind,
   AuditEntry,
   ChunkDiffStats,
   ConflictObject,
   DagCommit,
   FileManifest,
+  PolicyConfig,
   ProvenancePayload,
+  SignedAttestation,
   StoredChunk,
   VerificationStatus,
   VraiRepoState,
   WorkingFile,
 } from './types';
+
+export const DEFAULT_POLICY_CONFIG: PolicyConfig = {
+  incoming: [],
+  verified: ['compiler', 'sonarqube', 'rag-review'],
+  main: ['compiler', 'sonarqube', 'rag-review', 'human'],
+  requireDistinctSigners: true,
+  sonar: {
+    maxBugs: 0,
+    maxVulnerabilities: 0,
+    maxSecurityHotspots: 0,
+    minCoverage: 80.0,
+    maxDuplication: 3.0,
+    qualityGate: 'OK',
+  },
+  guidelinesSource: 'docs/pinerung-uml/',
+  requirePoValidated: true,
+  sonarImage: 'sonarqube:10.6-community',
+  scannerImage: 'sonarsource/sonar-scanner-cli:5.0.1',
+};
+
+export const POLICY_TOML_TEXT = `# Vrai Zero Trust Promotion Policy (Option B model inside Option A solo footprint)
+# Judge of law before human review: SonarQube thresholds + Pinerung PO-validated UML patterns.
+
+[gates.incoming]
+required = []
+
+[gates.verified]
+required = ["compiler", "sonarqube", "rag-review"]
+require_distinct_signers = true
+
+[gates.main]
+required = ["compiler", "sonarqube", "rag-review", "human"]
+require_distinct_signers = true
+
+[sonarqube.thresholds]
+max_bugs = 0
+max_vulnerabilities = 0
+max_security_hotspots = 0
+min_coverage = 80.0
+max_duplication = 3.0
+quality_gate = "OK"
+
+[sonarqube.docker]
+server_image = "sonarqube:10.6-community"
+scanner_image = "sonarsource/sonar-scanner-cli:5.0.1"
+
+[guidelines]
+source = "docs/pinerung-uml/"
+require_po_validated = true
+`;
+
+export const SONAR_PROJECT_PROPERTIES = `sonar.projectKey=pinerung-vrai-training
+sonar.projectName=Vrai Training & Zero Trust MVP
+sonar.sources=src,training
+sonar.exclusions=target/**,node_modules/**,.vrai/**,**/*.bin
+sonar.sourceEncoding=UTF-8
+sonar.qualitygate.wait=true
+`;
+
+export const DOCKER_COMPOSE_SONARQUBE = `services:
+  sonarqube:
+    image: sonarqube:10.6-community
+    container_name: vrai-sonarqube
+    ports:
+      - "9000:9000"
+    environment:
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_logs:/opt/sonarqube/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9000/api/system/status | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  sonar-scanner:
+    image: sonarsource/sonar-scanner-cli:5.0.1
+    container_name: vrai-sonar-scanner
+    depends_on:
+      sonarqube:
+        condition: service_healthy
+    environment:
+      SONAR_HOST_URL: http://sonarqube:9000
+      SONAR_TOKEN: \${SONAR_TOKEN}
+    volumes:
+      - .:/usr/src
+    profiles: ["scan"]
+
+volumes:
+  sonarqube_data:
+  sonarqube_logs:
+`;
+
+export const PINERUNG_UML_MICRO_REQ = `@startuml
+' validated_by: Product Owner + Team (Pinerung micro-requirements v1.2)
+title Pinerung Micro-Requirements & Zero Trust Gate Flow
+
+actor "AI Coding Agent" as Agent
+participant "Vrai DAG\\n(incoming)" as DAG
+participant "CI Compiler\\nGate" as CI
+participant "SonarQube Docker\\n(10.6-community)" as Sonar
+participant "RAG Reviewer\\n(PO UML Rules)" as RAG
+actor "Product Owner" as PO
+
+Agent -> DAG : Submit ws:<agent> node (no branch lock)
+DAG -> CI : MR-01 deterministic build & tests
+CI --> DAG : sign attestation[compiler]
+DAG -> Sonar : MR-02 sonar-scanner-cli:5.0.1 thresholds
+Sonar --> DAG : sign attestation[sonarqube] + report BLAKE3
+DAG -> RAG : MR-03 validate diff vs PO-validated UML & patterns
+RAG --> DAG : sign attestation[rag-review] + guidelinesTreeHash
+note over DAG : verified channel requires all 3 distinct signatures
+DAG -> PO : Only compliant nodes escalate for human review
+PO --> DAG : MR-04 sign attestation[human] -> promote main
+@enduml
+`;
+
+export const PINERUNG_PATTERNS_MD = `# Pinerung Validated Design Patterns & RAG Rules
+
+Validated by: **Product Owner + Team**
+
+- **UML-MR-01 (Lock-Free Isolation)**: Agents mutate code only inside isolated \`ws:<agent>\` pointers; never corrupt shared indices or bypass DAG commits.
+- **UML-MR-02 (Judge of Law — SonarQube)**: Before human review, \`sonarqube:10.6-community\` must report \`bugs=0\`, \`vulnerabilities=0\`, \`hotspots=0\`, \`coverage>=80%\`, \`duplication<=3%\`, and gate \`OK\`.
+- **UML-MR-03 (Separation of Duties)**: Distinct cryptographic keys sign \`compiler\`, \`sonarqube\`, \`rag-review\`, and \`human\` attestations bound to the exact \`tree_hash\`.
+- **PATTERN-TRAIT-STORE**: Keep core logic behind \`ObjectStore + DagStore + AuditLog\` traits for clean solo-to-server migration.
+- **PATTERN-CAS-REPORT**: Store SonarQube JSON and RAG review outputs directly inside Vrai's BLAKE3 chunk store for immutable auditability.
+`;
 
 const STORAGE_KEY = 'vrai_solo_mvp_state_v1';
 
@@ -282,7 +415,99 @@ function buildSignedProvenance(
     ...base,
     signature,
     keyFingerprint,
+    attestations: [],
   };
+}
+
+const DEFAULT_SIGNER_BY_ROLE: Record<AttestationKind, string> = {
+  compiler: 'ci:cargo-runner',
+  sonarqube: 'scanner:sonarqube-10.6',
+  'rag-review': 'agent:pinerung-rag-reviewer',
+  human: 'human:product-owner',
+};
+
+/** Signs an independent role attestation bound cryptographically to a commit's treeHash */
+export function buildSignedAttestation(
+  state: VraiRepoState,
+  treeHash: string,
+  params: {
+    kind: AttestationKind;
+    status: 'passed' | 'failed' | 'pending';
+    signerId?: string;
+    summary: string;
+    reportHash?: string;
+    ruleRefs?: string[];
+    guidelinesTreeHash?: string;
+    metrics?: Record<string, string | number>;
+    timestamp?: string;
+  }
+): SignedAttestation {
+  const roleKey = state.roleKeys[params.kind];
+  const signerId = params.signerId ?? DEFAULT_SIGNER_BY_ROLE[params.kind];
+  const timestamp = params.timestamp ?? nowIso();
+  const canonical = canonicalAttestationMessage({
+    treeHash,
+    kind: params.kind,
+    signerId,
+    status: params.status,
+    summary: params.summary,
+    reportHash: params.reportHash,
+    guidelinesTreeHash: params.guidelinesTreeHash,
+    ruleRefs: params.ruleRefs,
+    metrics: params.metrics,
+    timestamp,
+  });
+  const signature = blake3KeyedHex(canonical, roleKey);
+  return {
+    kind: params.kind,
+    signerId,
+    keyFingerprint: deriveKeyFingerprint(roleKey),
+    status: params.status,
+    summary: params.summary,
+    reportHash: params.reportHash,
+    ruleRefs: params.ruleRefs,
+    guidelinesTreeHash: params.guidelinesTreeHash,
+    metrics: params.metrics,
+    timestamp,
+    signature,
+  };
+}
+
+/** Verifies an individual attestation's MAC signature against its independent role key */
+export function verifyAttestation(
+  state: VraiRepoState,
+  treeHash: string,
+  att: SignedAttestation
+): boolean {
+  const roleKey = state.roleKeys[att.kind];
+  if (!roleKey) return false;
+  const canonical = canonicalAttestationMessage({
+    treeHash,
+    kind: att.kind,
+    signerId: att.signerId,
+    status: att.status,
+    summary: att.summary,
+    reportHash: att.reportHash,
+    guidelinesTreeHash: att.guidelinesTreeHash,
+    ruleRefs: att.ruleRefs,
+    metrics: att.metrics,
+    timestamp: att.timestamp,
+  });
+  return blake3KeyedHex(canonical, roleKey) === att.signature;
+}
+
+/** Computes a deterministic BLAKE3 digest of PO-validated Pinerung UML & design guidelines in a commit tree */
+export function computeGuidelinesTreeHash(state: VraiRepoState, commit?: DagCommit): string {
+  const prefix = state.policy.guidelinesSource;
+  if (commit) {
+    const matched = Object.keys(commit.tree)
+      .filter((p) => p.startsWith(prefix))
+      .sort()
+      .map((p) => `${p}=${commit.tree[p]}`)
+      .join('\n');
+    if (matched) return blake3Hex(`guidelines\n${matched}`).slice(0, 16);
+  }
+  return blake3Hex(`${PINERUNG_UML_MICRO_REQ}\n---\n${PINERUNG_PATTERNS_MD}`).slice(0, 16);
 }
 
 function computeCommitId(
@@ -374,6 +599,8 @@ export function createEmptyRepo(rawName?: string): VraiRepoState {
     cwd: `/home/dev/${repoName}`,
     signingKeyHex,
     keyFingerprint,
+    roleKeys: deriveRoleKeys(signingKeyHex),
+    policy: JSON.parse(JSON.stringify(DEFAULT_POLICY_CONFIG)) as PolicyConfig,
     headCommitId: '',
     bookmarks: {},
     workspaces: { 'ws:dev': '' },
@@ -426,6 +653,8 @@ export function createInitialRepo(): VraiRepoState {
     cwd: '/home/dev/vrai-workspace',
     signingKeyHex,
     keyFingerprint,
+    roleKeys: deriveRoleKeys(signingKeyHex),
+    policy: JSON.parse(JSON.stringify(DEFAULT_POLICY_CONFIG)) as PolicyConfig,
     headCommitId: '',
     bookmarks: {},
     workspaces: {},
@@ -515,6 +744,24 @@ export function createInitialRepo(): VraiRepoState {
   state.headCommitId = c2.id;
   state.workspaces['ws:dev'] = c2.id;
 
+  // Seed baseline compiler attestations on initial demo commits so policy checks work cleanly
+  c0.provenance.attestations = [
+    buildSignedAttestation(state, c0.treeHash, {
+      kind: 'compiler',
+      status: 'passed',
+      summary: 'cargo check: 0 warnings',
+      timestamp: t0,
+    }),
+  ];
+  c1.provenance.attestations = [
+    buildSignedAttestation(state, c1.treeHash, {
+      kind: 'compiler',
+      status: 'passed',
+      summary: 'cargo test: 4 passed; 0 failed',
+      timestamp: t1,
+    }),
+  ];
+
   state.auditLog = [
     makeAudit('init', 'dev@linux', `Initialized .vrai store (key fp: ${keyFingerprint})`, 'ok', c0.id, t0),
     makeAudit('commit', 'agent:rust-coder-01', 'Signed commit feat(core): add FastCDC config and Zero Trust auth gate', 'ok', c1.id, t1),
@@ -534,6 +781,17 @@ export function loadRepo(): VraiRepoState {
     }
     if (!parsed.workspaces) {
       parsed.workspaces = { 'ws:dev': parsed.headCommitId };
+    }
+    if (!parsed.roleKeys) {
+      parsed.roleKeys = deriveRoleKeys(parsed.signingKeyHex);
+    }
+    if (!parsed.policy) {
+      parsed.policy = JSON.parse(JSON.stringify(DEFAULT_POLICY_CONFIG)) as PolicyConfig;
+    }
+    for (const c of Object.values(parsed.commits)) {
+      if (!Array.isArray(c.provenance.attestations)) {
+        c.provenance.attestations = [];
+      }
     }
     return parsed;
   } catch {
@@ -1187,44 +1445,242 @@ export function setWorkspace(
   return { state, workspaceKey: key, commit: target };
 }
 
-/**
- * Verification-gated channel promotion (Zero Trust DAG model):
- * - 'incoming': accepts any DAG node (untrusted scratch/agent proposals)
- * - 'verified': REQUIRES valid provenance MAC, verification === 'passed', and 0 unresolved conflicts
- * - 'main':     REQUIRES valid provenance MAC, verification === 'passed', and 0 unresolved conflicts
- */
-export function promoteChannel(
+export interface PolicyGateReport {
+  channel: 'incoming' | 'verified' | 'main';
+  allowed: boolean;
+  required: AttestationKind[];
+  presentValid: AttestationKind[];
+  missing: AttestationKind[];
+  reasons: string[];
+}
+
+/** Evaluates policy.toml quorum, independent role signatures, SonarQube thresholds, and conflicts */
+export function evaluatePolicyGate(
+  state: VraiRepoState,
+  commit: DagCommit,
+  channel: 'incoming' | 'verified' | 'main'
+): PolicyGateReport {
+  const required = state.policy[channel] ?? [];
+  const reasons: string[] = [];
+  const presentValid: AttestationKind[] = [];
+  const missing: AttestationKind[] = [];
+
+  if (channel === 'incoming') {
+    return { channel, allowed: true, required, presentValid, missing, reasons };
+  }
+
+  const sig = verifyCommitProvenance(state, commit);
+  if (!sig.valid) {
+    reasons.push(`commit envelope signature invalid (${shortHash(commit.id, 10)})`);
+  }
+  if (commit.conflicts.some((c) => !c.resolved)) {
+    reasons.push('unresolved conflict tree objects present');
+  }
+
+  const usedSigners = new Set<string>();
+  const atts = commit.provenance.attestations ?? [];
+
+  for (const role of required) {
+    const latest = [...atts].reverse().find((a) => a.kind === role);
+    if (!latest) {
+      missing.push(role);
+      reasons.push(`missing attestation "${role}"`);
+      continue;
+    }
+    if (!verifyAttestation(state, commit.treeHash, latest)) {
+      missing.push(role);
+      reasons.push(`invalid signature on "${role}" attestation`);
+      continue;
+    }
+    if (latest.status !== 'passed') {
+      missing.push(role);
+      reasons.push(`attestation "${role}" status=${latest.status} (${latest.summary})`);
+      continue;
+    }
+    if (role === 'sonarqube' && latest.metrics) {
+      const th = state.policy.sonar;
+      const bugs = Number(latest.metrics.bugs ?? 0);
+      const vulns = Number(latest.metrics.vulnerabilities ?? 0);
+      const hotspots = Number(latest.metrics.security_hotspots ?? 0);
+      const cov = Number(latest.metrics.coverage ?? 0);
+      const dup = Number(latest.metrics.duplication ?? 0);
+      if (bugs > th.maxBugs) reasons.push(`SonarQube bugs=${bugs} > max ${th.maxBugs}`);
+      if (vulns > th.maxVulnerabilities) reasons.push(`SonarQube vulns=${vulns} > max ${th.maxVulnerabilities}`);
+      if (hotspots > th.maxSecurityHotspots) reasons.push(`SonarQube hotspots=${hotspots} > max ${th.maxSecurityHotspots}`);
+      if (cov < th.minCoverage) reasons.push(`SonarQube coverage=${cov}% < min ${th.minCoverage}%`);
+      if (dup > th.maxDuplication) reasons.push(`SonarQube duplication=${dup}% > max ${th.maxDuplication}%`);
+    }
+    if (state.policy.requireDistinctSigners) {
+      if (usedSigners.has(latest.signerId)) {
+        reasons.push(`separation of duties violation: duplicate signer "${latest.signerId}"`);
+      }
+      usedSigners.add(latest.signerId);
+    }
+    presentValid.push(role);
+  }
+
+  return {
+    channel,
+    allowed: reasons.length === 0,
+    required,
+    presentValid,
+    missing,
+    reasons,
+  };
+}
+
+/** Attaches an independent role-signed attestation to a commit (post-commit SLSA-style binding to treeHash) */
+export function attachAttestation(
   prevState: VraiRepoState,
-  channel: 'incoming' | 'verified' | 'main',
-  ref = '@'
-): { state: VraiRepoState; commit?: DagCommit; error?: string } {
+  ref: string,
+  params: {
+    kind: AttestationKind;
+    status: 'passed' | 'failed' | 'pending';
+    signerId?: string;
+    summary: string;
+    reportJson?: Record<string, unknown>;
+    ruleRefs?: string[];
+    metrics?: Record<string, string | number>;
+    includeGuidelinesHash?: boolean;
+  }
+): { state: VraiRepoState; commit?: DagCommit; attestation?: SignedAttestation; error?: string } {
   const state = cloneState(prevState);
   const target = findCommit(state, ref);
   if (!target) {
     return { state: prevState, error: `commit or pointer not found: ${ref}` };
   }
 
-  if (channel === 'verified' || channel === 'main') {
-    const sig = verifyCommitProvenance(state, target);
-    const hasConflict = target.conflicts.some((c) => !c.resolved);
-    if (!sig.valid) {
-      return {
-        state: prevState,
-        error: `BLOCKED: ${shortHash(target.id, 10)} has an invalid provenance signature (tampered payload)`,
-      };
-    }
-    if (hasConflict) {
-      return {
-        state: prevState,
-        error: `BLOCKED: ${shortHash(target.id, 10)} contains unresolved conflict tree objects`,
-      };
-    }
-    if (target.provenance.verification !== 'passed') {
-      return {
-        state: prevState,
-        error: `BLOCKED: channel "${channel}" requires verification=passed (found "${target.provenance.verification}")`,
-      };
-    }
+  let reportHash: string | undefined;
+  if (params.reportJson) {
+    const serialized = JSON.stringify(params.reportJson, null, 2);
+    const reportPath = `.vrai-reports/${params.kind}-${shortHash(target.id, 8)}.json`;
+    const { manifest } = ingestBytes(state, reportPath, textToBytes(serialized), 'text');
+    reportHash = manifest.contentHash;
+  }
+
+  const guidelinesTreeHash = params.includeGuidelinesHash
+    ? computeGuidelinesTreeHash(state, target)
+    : undefined;
+
+  const attestation = buildSignedAttestation(state, target.treeHash, {
+    kind: params.kind,
+    status: params.status,
+    signerId: params.signerId,
+    summary: params.summary,
+    reportHash,
+    ruleRefs: params.ruleRefs,
+    guidelinesTreeHash,
+    metrics: params.metrics,
+  });
+
+  if (!Array.isArray(target.provenance.attestations)) {
+    target.provenance.attestations = [];
+  }
+  target.provenance.attestations.push(attestation);
+
+  if (params.kind === 'compiler') {
+    state.auditLog.unshift(
+      makeAudit('attest', attestation.signerId, `Signed compiler=${params.status} on ${shortHash(target.id, 10)}`, params.status === 'passed' ? 'ok' : 'error', target.id)
+    );
+  } else {
+    state.auditLog.unshift(
+      makeAudit('attest', attestation.signerId, `Signed ${params.kind}=${params.status} on ${shortHash(target.id, 10)}${reportHash ? ` (report ${reportHash.slice(0, 10)})` : ''}`, params.status === 'passed' ? 'ok' : 'error', target.id)
+    );
+  }
+
+  return { state, commit: target, attestation };
+}
+
+/** Simulates running Pinerung's Docker SonarQube scanner (sonarsource/sonar-scanner-cli:5.0.1) and storing the signed report */
+export function runSonarDockerScan(
+  prevState: VraiRepoState,
+  ref = '@',
+  forceFail = false
+): { state: VraiRepoState; commit?: DagCommit; attestation?: SignedAttestation; error?: string } {
+  const th = prevState.policy.sonar;
+  const metrics = forceFail
+    ? { bugs: 2, vulnerabilities: 1, security_hotspots: 1, coverage: 61.2, duplication: 6.4, quality_gate: 'ERROR' }
+    : { bugs: 0, vulnerabilities: 0, security_hotspots: 0, coverage: 89.4, duplication: 1.2, quality_gate: 'OK' };
+
+  const passed =
+    metrics.bugs <= th.maxBugs &&
+    metrics.vulnerabilities <= th.maxVulnerabilities &&
+    metrics.security_hotspots <= th.maxSecurityHotspots &&
+    metrics.coverage >= th.minCoverage &&
+    metrics.duplication <= th.maxDuplication;
+
+  return attachAttestation(prevState, ref, {
+    kind: 'sonarqube',
+    status: passed ? 'passed' : 'failed',
+    signerId: 'scanner:sonarqube-10.6',
+    summary: passed
+      ? `QG OK · bugs=0 vulns=0 hotspots=0 cov=89.4% dup=1.2%`
+      : `QG ERROR · bugs=2 vulns=1 hotspots=1 cov=61.2% (<${th.minCoverage}%) dup=6.4%`,
+    metrics,
+    ruleRefs: ['SQ-QG-BUGS=0', 'SQ-QG-VULNS=0', `SQ-QG-COV>=${th.minCoverage}`, `SQ-QG-DUP<=${th.maxDuplication}`],
+    reportJson: {
+      serverImage: prevState.policy.sonarImage,
+      scannerImage: prevState.policy.scannerImage,
+      projectKey: 'pinerung-vrai-training',
+      metrics,
+      thresholds: th,
+      status: passed ? 'OK' : 'ERROR',
+    },
+  });
+}
+
+/** Runs the dedicated RAG Reviewer attestation against PO/Team-validated Pinerung UML & design patterns */
+export function runRagUmlReview(
+  prevState: VraiRepoState,
+  ref = '@',
+  forceFail = false
+): { state: VraiRepoState; commit?: DagCommit; attestation?: SignedAttestation; error?: string } {
+  const rules = forceFail
+    ? ['UML-MR-02 (violated: SonarQube gate unmet)', 'PATTERN-TRAIT-STORE (bypassed)']
+    : ['UML-MR-01 (ok: isolated ws)', 'UML-MR-03 (ok: distinct keys)', 'PATTERN-TRAIT-STORE (ok)', 'PATTERN-CAS-REPORT (ok)'];
+
+  return attachAttestation(prevState, ref, {
+    kind: 'rag-review',
+    status: forceFail ? 'failed' : 'passed',
+    signerId: 'agent:pinerung-rag-reviewer',
+    summary: forceFail
+      ? 'Blocked: diff violates PO-validated Pinerung UML-MR-02 & trait boundary'
+      : 'Approved against PO/Team-validated Pinerung UML & design patterns',
+    includeGuidelinesHash: true,
+    ruleRefs: rules,
+    reportJson: {
+      guidelinesSource: prevState.policy.guidelinesSource,
+      validatedBy: 'Product Owner + Team',
+      citedRules: rules,
+      verdict: forceFail ? 'block' : 'approve',
+    },
+  });
+}
+
+/**
+ * Verification-gated channel promotion enforcing policy.toml quorum:
+ * - 'incoming': accepts any DAG node (untrusted scratch/agent proposals)
+ * - 'verified': REQUIRES compiler + sonarqube + rag-review (distinct keys, SonarQube thresholds, PO UML rules)
+ * - 'main':     REQUIRES compiler + sonarqube + rag-review + human (Product Owner final sign-off)
+ */
+export function promoteChannel(
+  prevState: VraiRepoState,
+  channel: 'incoming' | 'verified' | 'main',
+  ref = '@'
+): { state: VraiRepoState; commit?: DagCommit; report?: PolicyGateReport; error?: string } {
+  const state = cloneState(prevState);
+  const target = findCommit(state, ref);
+  if (!target) {
+    return { state: prevState, error: `commit or pointer not found: ${ref}` };
+  }
+
+  const report = evaluatePolicyGate(state, target, channel);
+  if (!report.allowed) {
+    return {
+      state: prevState,
+      report,
+      error: `BLOCKED on "${channel}": ${report.reasons.join('; ')}`,
+    };
   }
 
   state.bookmarks[channel] = target.id;
@@ -1232,12 +1688,12 @@ export function promoteChannel(
     makeAudit(
       'promote',
       'policy-gate',
-      `Promoted channel "${channel}" -> ${shortHash(target.id, 10)} [${target.provenance.verification.toUpperCase()}]`,
+      `Promoted channel "${channel}" -> ${shortHash(target.id, 10)} (quorum: ${report.presentValid.join('+') || 'open'})`,
       'ok',
       target.id
     )
   );
-  return { state, commit: target };
+  return { state, commit: target, report };
 }
 
 export interface TrainingDemoResult {
@@ -1245,23 +1701,25 @@ export interface TrainingDemoResult {
   baseCommit: DagCommit;
   wsLrCommit: DagCommit;
   wsFp8Commit: DagCommit;
-  blockedReason: string;
+  lrBlockedReport: PolicyGateReport;
+  mainBlockedBeforeHuman: PolicyGateReport;
   weightsStats: ChunkDiffStats;
+  guidelinesHash: string;
 }
 
 /**
- * Builds a complete branchless ML training-files project demonstrating:
- * 1. Empty repo bootstrap (0 branches)
- * 2. FastCDC + BLAKE3 ingestion of training scripts + 96 KB weights binary
- * 3. Two concurrent per-agent workspaces (ws:lr-tuner, ws:fp8-quant) sharing chunks with zero branches
- * 4. Zero Trust promotion gate blocking an unverified candidate on `incoming`
- * 5. Promoting the verified signed run cleanly through `verified` -> `main`
+ * Builds the full Option B inside Option A branchless ML training-files project:
+ * 1. Empty repo bootstrap (0 branches) + policy.toml + Docker SonarQube + Pinerung PO UML docs
+ * 2. Ingests training/{config.yaml,dataset_manifest.json,train.py,weights.bin}
+ * 3. ws:lr-tuner fails Docker SonarQube threshold (bugs=2, cov=61.2%) -> BLOCKED before human review!
+ * 4. ws:fp8-quant passes compiler + Docker SonarQube + Pinerung UML RAG -> promoted to `verified`
+ * 5. `main` BLOCKED until PO signs `human` attestation -> then promoted cleanly to `main`!
  */
 export function runBranchlessTrainingDemo(): TrainingDemoResult {
-  const state = createEmptyRepo('training-lab');
-  const tBase = nowIso(-1000 * 60 * 12);
-  const tLr = nowIso(-1000 * 60 * 7);
-  const tFp8 = nowIso(-1000 * 60 * 3);
+  const state = createEmptyRepo('pinerung-training');
+  const tBase = nowIso(-1000 * 60 * 14);
+  const tLr = nowIso(-1000 * 60 * 9);
+  const tFp8 = nowIso(-1000 * 60 * 4);
 
   const trainConfig = `model: mini-transformer-v1
 epochs: 12
@@ -1272,15 +1730,15 @@ dataset_manifest: training/dataset_manifest.json
 `;
   const datasetManifest = JSON.stringify(
     {
-      name: 'vrai-eval-corpus-v1',
+      name: 'pinerung-eval-corpus-v1',
       shards: 4,
       samples: 48200,
-      license: 'Apache-2.0',
+      validated_by: 'Product Owner + Team',
     },
     null,
     2
   );
-  const trainPy = `"""Minimal training loop for Vrai branchless DAG verification."""
+  const trainPy = `"""Minimal training loop validated against Pinerung UML rules."""
 import json, pathlib
 
 def run_epoch(cfg: dict, epoch: int) -> dict:
@@ -1292,12 +1750,16 @@ if __name__ == "__main__":
     print(f"training on {manifest['samples']} samples")
 `;
 
-  const baseWeights = generateSyntheticBinary(96 * 1024, 'training-weights-base-v1');
-
+  const baseWeights = generateSyntheticBinary(96 * 1024, 'pinerung-weights-base-v1');
   const rootCommit = state.commits[state.headCommitId];
   const baseTree: Record<string, string> = {};
 
   const files: Array<{ path: string; bytes: Uint8Array; mode: 'text' | 'binary' }> = [
+    { path: 'policy.toml', bytes: textToBytes(POLICY_TOML_TEXT), mode: 'text' },
+    { path: 'sonar-project.properties', bytes: textToBytes(SONAR_PROJECT_PROPERTIES), mode: 'text' },
+    { path: 'docker-compose.sonarqube.yml', bytes: textToBytes(DOCKER_COMPOSE_SONARQUBE), mode: 'text' },
+    { path: 'docs/pinerung-uml/micro-requirements.uml', bytes: textToBytes(PINERUNG_UML_MICRO_REQ), mode: 'text' },
+    { path: 'docs/pinerung-uml/patterns.md', bytes: textToBytes(PINERUNG_PATTERNS_MD), mode: 'text' },
     { path: 'training/config.yaml', bytes: textToBytes(trainConfig), mode: 'text' },
     { path: 'training/dataset_manifest.json', bytes: textToBytes(datasetManifest), mode: 'text' },
     { path: 'training/train.py', bytes: textToBytes(trainPy), mode: 'text' },
@@ -1313,21 +1775,56 @@ if __name__ == "__main__":
     parents: [rootCommit.id],
     tree: baseTree,
     author: 'dev@linux',
-    message: 'training: seed base config, manifest, script, and 96 KB weights',
+    message: 'init(training): policy.toml, Docker SonarQube, Pinerung UML, and 96 KB weights',
     anonymous: false,
     agentId: 'human:dev',
-    promptHash: blake3Hex('bootstrap branchless ML training project').slice(0, 16),
-    toolTrace: ['vrai.ingest(training/*)', 'pytest(smoke)'],
+    promptHash: blake3Hex('bootstrap Pinerung branchless training project').slice(0, 16),
+    toolTrace: ['vrai.ingest(policy.toml,docs/pinerung-uml/*,training/*)', 'pytest(smoke)'],
     verification: 'passed',
     compilerOutput: 'eval harness: baseline loss 0.78 (passed)',
     timestamp: tBase,
   });
 
+  const guidelinesHash = computeGuidelinesTreeHash(state, baseCommit);
+
+  // Full quorum attestations on base commit
+  baseCommit.provenance.attestations = [
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'compiler',
+      status: 'passed',
+      summary: 'pytest smoke + cargo check passed',
+      timestamp: tBase,
+    }),
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'sonarqube',
+      status: 'passed',
+      summary: 'QG OK · bugs=0 vulns=0 hotspots=0 cov=86.5% dup=1.0%',
+      metrics: { bugs: 0, vulnerabilities: 0, security_hotspots: 0, coverage: 86.5, duplication: 1.0, quality_gate: 'OK' },
+      ruleRefs: ['SQ-QG-BUGS=0', 'SQ-QG-COV>=80'],
+      timestamp: tBase,
+    }),
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'rag-review',
+      status: 'passed',
+      summary: 'Matches PO-validated Pinerung UML-MR-01..03',
+      guidelinesTreeHash: guidelinesHash,
+      ruleRefs: ['UML-MR-01', 'UML-MR-02', 'UML-MR-03'],
+      timestamp: tBase,
+    }),
+    buildSignedAttestation(state, baseCommit.treeHash, {
+      kind: 'human',
+      signerId: 'human:product-owner',
+      status: 'passed',
+      summary: 'PO baseline sign-off',
+      timestamp: tBase,
+    }),
+  ];
+
   state.bookmarks['incoming'] = baseCommit.id;
   state.bookmarks['verified'] = baseCommit.id;
   state.bookmarks['main'] = baseCommit.id;
 
-  // Agent 1 workspace (unverified experiment): tweaks learning_rate only
+  // Agent 1 workspace (ws:lr-tuner): fails SonarQube judge-of-law gate -> NEVER escalates to human!
   const lrConfig = trainConfig.replace('learning_rate: 3e-4', 'learning_rate: 1.5e-3 # aggressive lr');
   const treeLr = { ...baseTree };
   const ingLr = ingestBytes(state, 'training/config.yaml', textToBytes(lrConfig), 'text', tLr);
@@ -1337,36 +1834,42 @@ if __name__ == "__main__":
     parents: [baseCommit.id],
     tree: treeLr,
     author: 'agent:lr-tuner',
-    message: 'exp(lr): test aggressive 1.5e-3 schedule (unverified)',
+    message: 'exp(lr): test aggressive 1.5e-3 schedule',
     anonymous: true,
     agentId: 'agent:lr-tuner',
     promptHash: blake3Hex('explore faster learning rate warmup').slice(0, 16),
     toolTrace: ['fs.patch(training/config.yaml)'],
     verification: 'unverified',
-    compilerOutput: 'eval pending: loss diverged on step 120',
+    compilerOutput: 'tests passed locally; awaiting SonarQube + RAG gates',
     timestamp: tLr,
   });
+  wsLrCommit.provenance.attestations = [
+    buildSignedAttestation(state, wsLrCommit.treeHash, {
+      kind: 'compiler',
+      status: 'passed',
+      summary: 'unit tests passed',
+      timestamp: tLr,
+    }),
+    buildSignedAttestation(state, wsLrCommit.treeHash, {
+      kind: 'sonarqube',
+      status: 'failed',
+      summary: 'QG ERROR · bugs=2 vulns=1 hotspots=1 cov=61.2% (<80%) dup=6.4%',
+      metrics: { bugs: 2, vulnerabilities: 1, security_hotspots: 1, coverage: 61.2, duplication: 6.4, quality_gate: 'ERROR' },
+      ruleRefs: ['SQ-QG-BUGS=0', 'SQ-QG-COV>=80'],
+      timestamp: tLr,
+    }),
+  ];
   state.workspaces['ws:lr-tuner'] = wsLrCommit.id;
   state.bookmarks['incoming'] = wsLrCommit.id;
+  const lrBlockedReport = evaluatePolicyGate(state, wsLrCommit, 'verified');
 
-  // Attempt Zero Trust promotion on unverified node -> expected block!
-  const blocked = promoteChannel(state, 'verified', wsLrCommit.id);
-  const blockedReason = blocked.error ?? 'blocked by policy gate';
-
-  // Agent 2 workspace (verified signed run): fp8 config + 18-byte weights patch (high FastCDC chunk reuse!)
+  // Agent 2 workspace (ws:fp8-quant): passes compiler + SonarQube Docker + Pinerung UML RAG -> promoted to verified!
   const fp8Config = trainConfig.replace('precision: fp16', 'precision: fp8');
   const patchedWeights = mutateBinaryBytes(baseWeights, Math.floor(baseWeights.length * 0.55));
   const treeFp8 = { ...baseTree };
   const ingFp8Cfg = ingestBytes(state, 'training/config.yaml', textToBytes(fp8Config), 'text', tFp8);
   const priorWeightsManifest = state.manifests[baseTree['training/weights.bin']];
-  const ingFp8W = ingestBytes(
-    state,
-    'training/weights.bin',
-    patchedWeights,
-    'binary',
-    tFp8,
-    priorWeightsManifest
-  );
+  const ingFp8W = ingestBytes(state, 'training/weights.bin', patchedWeights, 'binary', tFp8, priorWeightsManifest);
   treeFp8['training/config.yaml'] = ingFp8Cfg.manifest.manifestHash;
   treeFp8['training/weights.bin'] = ingFp8W.manifest.manifestHash;
   state.lastChunkDiff = ingFp8W.stats;
@@ -1375,20 +1878,74 @@ if __name__ == "__main__":
     parents: [baseCommit.id],
     tree: treeFp8,
     author: 'agent:fp8-quant',
-    message: 'train(fp8): quantize checkpoint and pass eval gate',
+    message: 'train(fp8): quantize checkpoint and pass judge-of-law gates',
     anonymous: false,
     agentId: 'agent:fp8-quant',
-    promptHash: blake3Hex('apply fp8 quantization and re-run eval suite').slice(0, 16),
-    toolTrace: ['fs.patch(training/config.yaml)', 'weights.patch(training/weights.bin)', 'eval.suite'],
+    promptHash: blake3Hex('apply fp8 quantization matching Pinerung UML-MR-01..03').slice(0, 16),
+    toolTrace: ['fs.patch(training/config.yaml)', 'weights.patch(training/weights.bin)', 'docker.sonar-scanner'],
     verification: 'passed',
     compilerOutput: 'eval harness: accuracy 94.2%, latency -31% (passed)',
     timestamp: tFp8,
   });
-  state.workspaces['ws:fp8-quant'] = wsFp8Commit.id;
 
-  // Promote verified commit cleanly through gated channels: incoming -> verified -> main
+  const sonarReportObj = {
+    serverImage: state.policy.sonarImage,
+    scannerImage: state.policy.scannerImage,
+    projectKey: 'pinerung-vrai-training',
+    metrics: { bugs: 0, vulnerabilities: 0, security_hotspots: 0, coverage: 89.4, duplication: 1.2 },
+    status: 'OK',
+  };
+  const { manifest: sonarManifest } = ingestBytes(
+    state,
+    '.vrai-reports/sonarqube-fp8.json',
+    textToBytes(JSON.stringify(sonarReportObj, null, 2)),
+    'text',
+    tFp8
+  );
+
+  wsFp8Commit.provenance.attestations = [
+    buildSignedAttestation(state, wsFp8Commit.treeHash, {
+      kind: 'compiler',
+      status: 'passed',
+      summary: 'cargo check + eval harness passed (94.2% acc)',
+      timestamp: tFp8,
+    }),
+    buildSignedAttestation(state, wsFp8Commit.treeHash, {
+      kind: 'sonarqube',
+      status: 'passed',
+      summary: 'QG OK · bugs=0 vulns=0 hotspots=0 cov=89.4% dup=1.2%',
+      reportHash: sonarManifest.contentHash,
+      metrics: { bugs: 0, vulnerabilities: 0, security_hotspots: 0, coverage: 89.4, duplication: 1.2, quality_gate: 'OK' },
+      ruleRefs: ['SQ-QG-BUGS=0', 'SQ-QG-VULNS=0', 'SQ-QG-COV>=80', 'SQ-QG-DUP<=3'],
+      timestamp: tFp8,
+    }),
+    buildSignedAttestation(state, wsFp8Commit.treeHash, {
+      kind: 'rag-review',
+      status: 'passed',
+      summary: 'Approved against PO/Team-validated Pinerung UML & design patterns',
+      guidelinesTreeHash: guidelinesHash,
+      ruleRefs: ['UML-MR-01', 'UML-MR-02', 'UML-MR-03', 'PATTERN-TRAIT-STORE', 'PATTERN-CAS-REPORT'],
+      timestamp: tFp8,
+    }),
+  ];
+
+  state.workspaces['ws:fp8-quant'] = wsFp8Commit.id;
   state.bookmarks['incoming'] = wsFp8Commit.id;
   state.bookmarks['verified'] = wsFp8Commit.id;
+
+  // Before human signs, `main` channel MUST be blocked!
+  const mainBlockedBeforeHuman = evaluatePolicyGate(state, wsFp8Commit, 'main');
+
+  // Product Owner signs final human attestation -> now `main` promotes cleanly!
+  wsFp8Commit.provenance.attestations.push(
+    buildSignedAttestation(state, wsFp8Commit.treeHash, {
+      kind: 'human',
+      signerId: 'human:product-owner',
+      status: 'passed',
+      summary: 'PO final approval after SonarQube OK + Pinerung UML RAG pass',
+      timestamp: nowIso(),
+    })
+  );
   state.bookmarks['main'] = wsFp8Commit.id;
   state.workspaces['ws:dev'] = wsFp8Commit.id;
   state.headCommitId = wsFp8Commit.id;
@@ -1398,7 +1955,7 @@ if __name__ == "__main__":
     makeAudit(
       'promote',
       'policy-gate',
-      `Promoted ws:fp8-quant (${shortHash(wsFp8Commit.id, 10)}) -> verified -> main (${ingFp8W.stats.dedupPercent}% chunk reuse)`,
+      `Promoted ws:fp8-quant -> verified -> main (4/4 distinct signatures, ${ingFp8W.stats.dedupPercent}% chunk reuse)`,
       'ok',
       wsFp8Commit.id,
       tFp8
@@ -1406,7 +1963,7 @@ if __name__ == "__main__":
     makeAudit(
       'verify',
       'policy-gate',
-      `Blocked promotion of ws:lr-tuner (${shortHash(wsLrCommit.id, 10)}): unverified`,
+      `Blocked ws:lr-tuner before human review: SonarQube QG ERROR (bugs=2, cov=61.2%)`,
       'warn',
       wsLrCommit.id,
       tLr
@@ -1418,7 +1975,9 @@ if __name__ == "__main__":
     baseCommit,
     wsLrCommit,
     wsFp8Commit,
-    blockedReason,
+    lrBlockedReport,
+    mainBlockedBeforeHuman,
     weightsStats: ingFp8W.stats,
+    guidelinesHash,
   };
 }

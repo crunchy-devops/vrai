@@ -28,11 +28,48 @@ Vrai closes both gaps by treating every change as a BLAKE3-addressed, FastCDC-ch
 - **Native Binary Deduplication**: FastCDC slices source files, UML diagrams, and multi-hundred-megabyte binaries into variable-sized chunks using rolling Gear hashes. Small edits only store the modified chunks.
 - **Zero Trust Signed Provenance**: Each commit carries a signed envelope binding `change_id`, `parents`, `tree_hash`, `agent_id`, `prompt_hash`, `tool_trace`, and `verification` (`passed`, `failed`, `unverified`). Tampering with any field invalidates the signature during `vrai verify` or `vrai fsck`.
 
+## Zero Trust Judge-of-Law (Option B in Option A Footprint)
+
+Vrai implements **Option B's multi-attestation data model inside Option A's local-first footprint**. Instead of a single mutable verification string, every commit carries a post-commit list of signed **`attestations[]`** bound to the exact `tree_hash`:
+
+| Role | Default Signer | Responsibility |
+| :--- | :--- | :--- |
+| `compiler` | `ci:cargo-runner` | Deterministic build and test suite result |
+| `sonarqube` | `scanner:sonarqube-10.6` | Docker SonarQube quality-gate thresholds + BLAKE3 JSON report hash |
+| `rag-review` | `agent:pinerung-rag-reviewer` | Checks changes against PO/Team-validated Pinerung UML diagrams & patterns + `guidelinesTreeHash` |
+| `human` | `human:product-owner` | Final Product Owner sign-off *only after* automated judges pass |
+
+**Separation of duties**: each role signs with its own independent cryptographic key (`BLAKE3` KDF-derived per-role keys in the browser console; distinct Ed25519 keys in the Rust crate). Adding post-commit attestations never mutates the commit `id` or original envelope signature.
+
+### Policy Gate (`policy.toml`)
+
+A compact `policy.toml` file declares which attestations each channel requires plus SonarQube quality-gate thresholds and the Pinerung UML guidelines directory:
+
+- `incoming` — accepts untrusted anonymous/agent runs (`required = []`)
+- `verified` — requires `["compiler", "sonarqube", "rag-review"]`, distinct signers, valid signatures, and zero unresolved conflicts
+- `main` — requires `["compiler", "sonarqube", "rag-review", "human"]`, distinct signers, valid signatures, and zero unresolved conflicts
+
+### Judge of Law for PRs, Merges & Conflicts
+
+Before a human reviewer is ever pulled into a PR, merge, or conflict resolution, Vrai evaluates two automated judges:
+
+1. **SonarQube Quality-Gate Thresholds** (Pinerung Docker images `sonarqube:10.6-community` and `sonarsource/sonar-scanner-cli:5.0.1`):
+   - `max_bugs = 0`
+   - `max_vulnerabilities = 0`
+   - `max_security_hotspots = 0`
+   - `min_coverage = 80.0`
+   - `max_duplication = 3.0`
+   - `quality_gate = "OK"`
+2. **Pinerung UML Diagrams & Design Patterns** (`docs/pinerung-uml/micro-requirements.uml` and `docs/pinerung-uml/patterns.md`), validated by the **Product Owner and Team**.
+
+> **Note**: Inside the browser testing console, SonarQube scans are *simulated* against the pinned Pinerung Docker container versions, generating real threshold evaluations and BLAKE3-hashed JSON reports stored in the chunk store. For real container execution on Linux, see [`install.md`](./install.md).
+
 ## Quick Start
 
 ### In the Browser Testing Console
 
 - Inspect the demo workspace: `vrai status`, `vrai log --graph`, `vrai fsck`
+- Inspect policy rules and attestations: `vrai policy`, `vrai attestations`
 - Create a truly empty repository (0 files, 0 chunks, 1 empty root commit):
   ```bash
   vrai init --empty my-repo
@@ -42,6 +79,12 @@ Vrai closes both gaps by treating every change as a BLAKE3-addressed, FastCDC-ch
   vrai ingest bin/model.bin --size 128
   vrai mutate bin/model.bin
   vrai chunks bin/model.bin
+  ```
+- Run simulated Docker SonarQube & Pinerung UML RAG review attestations:
+  ```bash
+  vrai sonar-scan @ pass
+  vrai rag-review @ pass
+  vrai attest human @ passed --signer human:product-owner
   ```
 - Simulate and resolve a multi-agent conflict:
   ```bash
@@ -55,27 +98,31 @@ Vrai closes both gaps by treating every change as a BLAKE3-addressed, FastCDC-ch
   vrai fsck
   ```
 
-## Branchless DAG Primitives & Training Files Test
+## Branchless DAG Primitives & Pinerung Training Test
 
 Vrai avoids heavy Git-style branches that lock your working tree or create detached-`HEAD` states. Instead, the DAG stays anonymous by default and layers lighter primitives on top of `redb` + FastCDC + BLAKE3:
 
 - **Stable `change_id`**: Tracks one logical intent across rewrites, rebases, and verification re-signs even as the content-addressed BLAKE3 `commit_id` changes.
 - **Bookmarks (`vrai bookmark`)**: O(1) mutable pointers (`name -> commit_id`). `vrai branch` aliases directly to bookmarks for Git familiarity.
-- **Per-Agent Workspaces (`vrai workspace`)**: Isolated pointers (`ws:lr-tuner`, `ws:fp8-quant`) sharing 99% of immutable FastCDC chunks on disk with zero branch locks.
-- **Verification-Gated Channels (`vrai channels` / `vrai promote`)**:
-  - `incoming` — accepts untrusted anonymous/agent runs.
-  - `verified` — requires valid provenance signature, `verification=passed`, and zero unresolved conflicts.
-  - `main` — advances only after passing the Zero Trust gate.
+- **Per-Agent Workspaces (`vrai workspace`)**: Isolated pointers (`ws:lr-tuner`, `ws:fp8-quant`) sharing immutable FastCDC chunks on disk with zero branch locks.
+- **Policy-Gated Channels (`vrai channels` / `vrai promote`)**: Enforces `policy.toml` quorum, distinct signer keys, SonarQube thresholds, Pinerung UML review, and zero unresolved conflicts.
 
-Run the end-to-end **ML training files test** (`training/config.yaml`, `training/dataset_manifest.json`, `training/train.py`, and `training/weights.bin`) directly in the console (or click **05. Branchless training DAG**):
+Run the end-to-end **Pinerung training model test** directly in the console (or click **05. Pinerung Zero Trust DAG**):
 
 ```bash
 vrai training-demo
+vrai policy
+vrai attestations
 vrai channels
 vrai workspace
-vrai log --graph --limit 6
 vrai chunks training/weights.bin
 ```
+
+The demo seeds `pinerung-training` with `policy.toml`, `docker-compose.sonarqube.yml`, `sonar-project.properties`, `docs/pinerung-uml/{micro-requirements.uml,patterns.md}`, and `training/{config.yaml,dataset_manifest.json,train.py,weights.bin}` — proving:
+
+- `ws:lr-tuner` fails SonarQube (`bugs=2`, `coverage=61.2%`) and is blocked *before* human review.
+- `ws:fp8-quant` passes `compiler`, `sonarqube`, and `rag-review` and promotes to `verified`.
+- `main` stays blocked until the Product Owner signs the `human` attestation, then promotes cleanly.
 
 In the exported Rust crate, run the matching integration test:
 
@@ -83,6 +130,7 @@ In the exported Rust crate, run the matching integration test:
 cargo test --test branchless_training
 ```
 
-### On Linux (Rust MVP Crate)
+### On Linux (Rust MVP Crate & Docker SonarQube)
 
-Click **Download Crate** in the app header to export `vrai-rust-mvp.zip`, then see [`install.md`](./install.md) for full Linux build and installation instructions.
+Click **Download Crate** in the app header to export `vrai-rust-mvp.zip` (including `policy.toml`, `docker-compose.sonarqube.yml`, `sonar-project.properties`, and `docs/pinerung-uml/`), then see [`install.md`](./install.md) for Linux build, installation, and SonarQube container instructions.
+

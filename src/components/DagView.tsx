@@ -1,8 +1,18 @@
 import React, { useMemo, useState } from 'react';
 import { ArrowRight, GitBranch, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { formatBytes, shortHash } from '../engine/crypto';
-import { checkoutCommit, resolveConflict, tamperCommit, verifyCommitProvenance } from '../engine/repo';
-import type { DagCommit, VraiRepoState } from '../engine/types';
+import {
+  attachAttestation,
+  checkoutCommit,
+  evaluatePolicyGate,
+  resolveConflict,
+  runRagUmlReview,
+  runSonarDockerScan,
+  tamperCommit,
+  verifyAttestation,
+  verifyCommitProvenance,
+} from '../engine/repo';
+import type { AttestationKind, DagCommit, VraiRepoState } from '../engine/types';
 
 interface DagViewProps {
   repo: VraiRepoState;
@@ -271,6 +281,96 @@ export const DagView: React.FC<DagViewProps> = ({ repo, onRepoChange }) => {
                 <span className="text-[#6e7a88]">compiler: </span>
                 {selected.provenance.compilerOutput}
               </div>
+            </div>
+
+            {/* Signed Attestations Chain (Option B multi-attestation model) */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold text-[#9ba6b2]">Signed Attestations (policy.toml)</h3>
+                <span className="font-mono text-[11px] text-[#6e7a88] tabular-nums">
+                  {(selected.provenance.attestations ?? []).length} signed
+                </span>
+              </div>
+              {(() => {
+                const roles: AttestationKind[] = ['compiler', 'sonarqube', 'rag-review', 'human'];
+                const atts = selected.provenance.attestations ?? [];
+                const gateV = evaluatePolicyGate(repo, selected, 'verified');
+                const gateM = evaluatePolicyGate(repo, selected, 'main');
+                return (
+                  <div className="space-y-2">
+                    <div className="divide-y divide-[#1d242e] bg-[#0b0e11] border border-[#232a35] rounded px-3">
+                      {roles.map((role) => {
+                        const att = [...atts].reverse().find((a) => a.kind === role);
+                        const okSig = att ? verifyAttestation(repo, selected.treeHash, att) : false;
+                        return (
+                          <div key={role} className="py-2 flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2 font-mono text-[11px]">
+                                <span className="text-[#58a6ff]">{role}</span>
+                                <span
+                                  className={
+                                    att
+                                      ? att.status === 'passed' && okSig
+                                        ? 'text-[#3fb950]'
+                                        : 'text-[#f85149]'
+                                      : 'text-[#6e7a88]'
+                                  }
+                                >
+                                  {att ? (okSig ? att.status.toUpperCase() : 'BAD-SIG') : 'MISSING'}
+                                </span>
+                              </div>
+                              {att ? (
+                                <div className="text-[11px] text-[#9ba6b2] mt-0.5 leading-snug">
+                                  {att.signerId} · fp:{att.keyFingerprint.slice(0, 8)}
+                                  <div className="text-[#6e7a88]">{att.summary}</div>
+                                  {att.guidelinesTreeHash && (
+                                    <div className="font-mono text-[10px] text-[#6e7a88]">
+                                      UML hash: {att.guidelinesTreeHash}
+                                    </div>
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const res =
+                                  role === 'sonarqube'
+                                    ? runSonarDockerScan(repo, selected.id)
+                                    : role === 'rag-review'
+                                      ? runRagUmlReview(repo, selected.id)
+                                      : attachAttestation(repo, selected.id, {
+                                          kind: role,
+                                          status: 'passed',
+                                          summary:
+                                            role === 'human'
+                                              ? 'PO approved via Commit Graph inspector'
+                                              : 'cargo check & tests passed',
+                                        });
+                                if (!res.error) {
+                                  setNotice(`Signed ${role} attestation on ${shortHash(selected.id, 8)}`);
+                                  onRepoChange(res.state);
+                                }
+                              }}
+                              className="px-2 py-1 text-[11px] bg-[#161b22] hover:bg-[#232a35] text-[#e6edf3] rounded shrink-0 cursor-pointer"
+                            >
+                              {att ? 'Re-sign' : 'Sign'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] font-mono">
+                      <span className={gateV.allowed ? 'text-[#3fb950]' : 'text-[#d29922]'}>
+                        verified: {gateV.allowed ? 'READY' : 'BLOCKED'}
+                      </span>
+                      <span className={gateM.allowed ? 'text-[#3fb950]' : 'text-[#d29922]'}>
+                        main: {gateM.allowed ? 'READY' : 'BLOCKED'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Tool-call trace */}

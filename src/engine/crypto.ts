@@ -214,7 +214,7 @@ export function canonicalProvenanceMessage(params: {
   treeHash: string;
   author: string;
   message: string;
-  provenance: Omit<ProvenancePayload, 'signature' | 'keyFingerprint' | 'tampered'>;
+  provenance: Omit<ProvenancePayload, 'signature' | 'keyFingerprint' | 'tampered' | 'attestations'>;
 }): string {
   return [
     'vrai::provenance::v1',
@@ -241,3 +241,55 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
+
+/**
+ * Derives 4 independent 32-byte signing keys (one per attestation role) using
+ * BLAKE3 KDF mode so compiler, SonarQube, RAG reviewer, and human signers hold
+ * cryptographically separated identities (Option B separation of duties).
+ */
+export function deriveRoleKeys(masterKeyHex: string): Record<'compiler' | 'sonarqube' | 'rag-review' | 'human', string> {
+  const master = hexToBytes(masterKeyHex);
+  const derive = (role: string) =>
+    bytesToHex(blake3(master, { context: utf8ToBytes(`vrai::attestation-role::${role}::v1`) }));
+  return {
+    compiler: derive('compiler'),
+    sonarqube: derive('sonarqube'),
+    'rag-review': derive('rag-review'),
+    human: derive('human'),
+  };
+}
+
+/** Canonical signing string for an independent attestation bound to a commit treeHash */
+export function canonicalAttestationMessage(params: {
+  treeHash: string;
+  kind: string;
+  signerId: string;
+  status: string;
+  summary: string;
+  reportHash?: string;
+  guidelinesTreeHash?: string;
+  ruleRefs?: string[];
+  metrics?: Record<string, string | number>;
+  timestamp: string;
+}): string {
+  const sortedMetrics = params.metrics
+    ? Object.keys(params.metrics)
+        .sort()
+        .map((k) => `${k}=${params.metrics?.[k]}`)
+        .join(',')
+    : '';
+  return [
+    'vrai::attestation::v1',
+    `tree=${params.treeHash}`,
+    `kind=${params.kind}`,
+    `signer=${params.signerId}`,
+    `status=${params.status}`,
+    `summary=${params.summary}`,
+    `report=${params.reportHash ?? ''}`,
+    `guidelines=${params.guidelinesTreeHash ?? ''}`,
+    `rules=${(params.ruleRefs ?? []).join(',')}`,
+    `metrics=${sortedMetrics}`,
+    `ts=${params.timestamp}`,
+  ].join('\n');
+}
+

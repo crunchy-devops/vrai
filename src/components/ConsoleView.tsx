@@ -76,13 +76,13 @@ const TEST_SCENARIOS: Array<{
   },
   {
     id: 'training',
-    title: '05. Branchless training DAG',
-    detail: 'ML training project using workspaces and gated channels (0 branches).',
+    title: '05. Pinerung Zero Trust DAG',
+    detail: 'Training project with policy.toml, Docker SonarQube, UML RAG, and PO gate.',
     commands: [
       'vrai training-demo',
+      'vrai policy',
+      'vrai attestations',
       'vrai channels',
-      'vrai workspace',
-      'vrai log --graph --limit 6',
     ],
   },
 ];

@@ -1,10 +1,13 @@
 import { base64ToBytes, blake3Hex, bytesToBase64, formatBytes, shortHash, textToBytes } from './crypto';
 import {
+  POLICY_TOML_TEXT,
+  attachAttestation,
   checkoutCommit,
   commitWithProvenance,
   computeLineDiff,
   createEmptyRepo,
   createInitialRepo,
+  evaluatePolicyGate,
   findCommit,
   generateSyntheticBinary,
   mutateBinaryBytes,
@@ -14,14 +17,24 @@ import {
   resolveConflict,
   runBranchlessTrainingDemo,
   runFsck,
+  runRagUmlReview,
+  runSonarDockerScan,
   setBookmark,
   setWorkspace,
   simulateAgentConflict,
   snapshotWorkingCopy,
   tamperCommit,
+  verifyAttestation,
   verifyCommitProvenance,
 } from './repo';
-import type { ConsoleLine, ConsoleSegment, DagCommit, VerificationStatus, VraiRepoState } from './types';
+import type {
+  AttestationKind,
+  ConsoleLine,
+  ConsoleSegment,
+  DagCommit,
+  VerificationStatus,
+  VraiRepoState,
+} from './types';
 
 function makeLine(...segments: ConsoleSegment[]): ConsoleLine {
   return {
@@ -100,6 +113,11 @@ export const VRAI_SUBCOMMANDS = [
   'workspace',
   'promote',
   'channels',
+  'policy',
+  'attest',
+  'attestations',
+  'sonar-scan',
+  'rag-review',
   'training-demo',
   'log',
   'show',
@@ -455,12 +473,17 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         textLine('  vrai chunks <path>                List FastCDC chunk boundaries, shards, and sizes'),
         textLine('  vrai stats                        Show raw vs deduplicated vs compressed store sizes'),
         textLine(''),
-        textLine('Branchless DAG Primitives (No Git Branches):', 'blue'),
+        textLine('Branchless DAG & Judge-of-Law Gates (policy.toml):', 'blue'),
+        textLine('  vrai policy                       Show active policy.toml quorum & SonarQube thresholds'),
+        textLine('  vrai attestations [ref]           Show signed attestations[] chain & distinct role keys'),
+        textLine('  vrai attest <role> [--pass|--fail] [ref]   Sign compiler|sonarqube|rag-review|human'),
+        textLine('  vrai sonar-scan [ref] [--fail]    Simulate Docker SonarQube scanner (sonarsource/sonar-scanner-cli:5.0.1)'),
+        textLine('  vrai rag-review [ref] [--fail]    Review diff against PO-validated Pinerung UML & patterns'),
         textLine('  vrai bookmark [name] [ref]        List or move lightweight bookmark pointers (O(1) ref)'),
         textLine('  vrai workspace [name] [ref]       List or point per-agent ws:<name> sandbox pointer'),
         textLine('  vrai channels                     Show incoming / verified / main gated channel pointers'),
-        textLine('  vrai promote <channel> [ref]      Promote node through Zero Trust gate (incoming|verified|main)'),
-        textLine('  vrai training-demo                Run branchless ML training-files project test end-to-end'),
+        textLine('  vrai promote <channel> [ref]      Promote node through policy.toml attestation gate'),
+        textLine('  vrai training-demo                Run full Option B Pinerung training-files test'),
         textLine(''),
         textLine('Zero Trust Provenance & Multi-Agent Conflicts:', 'blue'),
         textLine('  vrai conflict-demo                Simulate two concurrent agents conflicting on src/auth.rs'),
@@ -1143,17 +1166,184 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
       };
     }
 
+    case 'policy': {
+      return {
+        nextState: currentState,
+        lines: [
+          promptLine,
+          ...POLICY_TOML_TEXT.trimEnd().split('\n').map((line) =>
+            textLine(line, line.startsWith('#') ? 'muted' : line.startsWith('[') ? 'blue' : 'plain')
+          ),
+        ],
+      };
+    }
+
+    case 'attestations': {
+      const ref = rest[0] ?? '@';
+      const commit = findCommit(currentState, ref);
+      if (!commit) {
+        return { nextState: currentState, lines: [promptLine, textLine(`commit not found: ${ref}`, 'red')] };
+      }
+      const list = commit.provenance.attestations ?? [];
+      const gateVerified = evaluatePolicyGate(currentState, commit, 'verified');
+      const gateMain = evaluatePolicyGate(currentState, commit, 'main');
+      return {
+        nextState: currentState,
+        lines: [
+          promptLine,
+          textLine(`Attestations for ${shortHash(commit.id, 12)} (tree ${shortHash(commit.treeHash, 12)}):`, 'bold'),
+          ...(list.length === 0
+            ? [textLine('  (no signed attestations yet — run vrai sonar-scan, vrai rag-review, or vrai attest)', 'muted')]
+            : list.map((a) => {
+                const okSig = verifyAttestation(currentState, commit.treeHash, a);
+                return makeLine(
+                  { text: `  [${a.kind.padEnd(10)}] `, tone: 'blue' },
+                  { text: `${a.status.toUpperCase().padEnd(7)} `, tone: a.status === 'passed' ? 'green' : 'red' },
+                  { text: `${okSig ? 'SIG-OK' : 'BAD-SIG'} `, tone: okSig ? 'green' : 'red' },
+                  { text: `${a.signerId} (fp:${a.keyFingerprint.slice(0, 8)}) · `, tone: 'muted' },
+                  { text: a.summary, tone: 'plain' }
+                );
+              })),
+          textLine(''),
+          textLine(
+            `Gate verified: ${gateVerified.allowed ? 'PASS' : `BLOCKED (${gateVerified.reasons.join('; ')})`}`,
+            gateVerified.allowed ? 'green' : 'amber'
+          ),
+          textLine(
+            `Gate main:     ${gateMain.allowed ? 'PASS' : `BLOCKED (${gateMain.reasons.join('; ')})`}`,
+            gateMain.allowed ? 'green' : 'amber'
+          ),
+        ],
+      };
+    }
+
+    case 'attest': {
+      const kindRaw = rest[0] as AttestationKind | undefined;
+      if (kindRaw !== 'compiler' && kindRaw !== 'sonarqube' && kindRaw !== 'rag-review' && kindRaw !== 'human') {
+        return {
+          nextState: currentState,
+          lines: [promptLine, textLine('usage: vrai attest <compiler|sonarqube|rag-review|human> [--pass|--fail] [ref]', 'red')],
+        };
+      }
+      const isFail = rest.includes('--fail');
+      const ref = rest.slice(1).find((a) => !a.startsWith('-')) ?? '@';
+      if (kindRaw === 'sonarqube') {
+        const res = runSonarDockerScan(currentState, ref, isFail);
+        if (res.error || !res.attestation || !res.commit) {
+          return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'error', 'red')] };
+        }
+        return {
+          nextState: res.state,
+          lines: [
+            promptLine,
+            textLine(`Signed sonarqube attestation on ${shortHash(res.commit.id, 10)} (fp:${res.attestation.keyFingerprint.slice(0, 8)})`, isFail ? 'red' : 'green'),
+            textLine(`  ${res.attestation.summary}`, 'muted'),
+          ],
+        };
+      }
+      if (kindRaw === 'rag-review') {
+        const res = runRagUmlReview(currentState, ref, isFail);
+        if (res.error || !res.attestation || !res.commit) {
+          return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'error', 'red')] };
+        }
+        return {
+          nextState: res.state,
+          lines: [
+            promptLine,
+            textLine(`Signed rag-review attestation on ${shortHash(res.commit.id, 10)} (fp:${res.attestation.keyFingerprint.slice(0, 8)})`, isFail ? 'red' : 'green'),
+            textLine(`  ${res.attestation.summary}`, 'muted'),
+          ],
+        };
+      }
+      const res = attachAttestation(currentState, ref, {
+        kind: kindRaw,
+        status: isFail ? 'failed' : 'passed',
+        summary:
+          kindRaw === 'human'
+            ? isFail
+              ? 'PO rejected change pending fixes'
+              : 'PO final approval after SonarQube OK + Pinerung UML RAG'
+            : isFail
+              ? 'cargo check failed'
+              : 'cargo check && cargo test passed (0 warnings)',
+      });
+      if (res.error || !res.attestation || !res.commit) {
+        return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'error', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          promptLine,
+          textLine(
+            `Signed ${kindRaw}=${res.attestation.status.toUpperCase()} on ${shortHash(res.commit.id, 10)} by ${res.attestation.signerId} (fp:${res.attestation.keyFingerprint.slice(0, 8)})`,
+            isFail ? 'red' : 'green'
+          ),
+        ],
+      };
+    }
+
+    case 'sonar-scan': {
+      const isFail = rest.includes('--fail');
+      const ref = rest.find((a) => !a.startsWith('-')) ?? '@';
+      const res = runSonarDockerScan(currentState, ref, isFail);
+      if (res.error || !res.attestation || !res.commit) {
+        return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'error', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          promptLine,
+          textLine(
+            `$ docker run --rm --network=vrai-sonar -e SONAR_HOST_URL=http://sonarqube:9000 -v $PWD:/usr/src ${currentState.policy.scannerImage}`,
+            'muted'
+          ),
+          textLine(`Server: ${currentState.policy.sonarImage} · Project: pinerung-vrai-training`, 'muted'),
+          textLine(
+            `[${res.attestation.status === 'passed' ? 'QUALITY GATE OK' : 'QUALITY GATE FAILED'}] ${res.attestation.summary}`,
+            res.attestation.status === 'passed' ? 'green' : 'red'
+          ),
+          textLine(
+            `  stored report BLAKE3: ${res.attestation.reportHash?.slice(0, 24)}… · signer fp: ${res.attestation.keyFingerprint.slice(0, 10)}`,
+            'muted'
+          ),
+        ],
+      };
+    }
+
+    case 'rag-review': {
+      const isFail = rest.includes('--fail');
+      const ref = rest.find((a) => !a.startsWith('-')) ?? '@';
+      const res = runRagUmlReview(currentState, ref, isFail);
+      if (res.error || !res.attestation || !res.commit) {
+        return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'error', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          promptLine,
+          textLine(`Pinerung UML RAG Review (${currentState.policy.guidelinesSource} · PO + Team validated)`, 'blue'),
+          textLine(
+            `[${res.attestation.status === 'passed' ? 'APPROVED' : 'BLOCKED'}] ${res.attestation.summary}`,
+            res.attestation.status === 'passed' ? 'green' : 'red'
+          ),
+          textLine(`  guidelinesTreeHash: ${res.attestation.guidelinesTreeHash} · signer fp: ${res.attestation.keyFingerprint.slice(0, 10)}`, 'muted'),
+          textLine(`  cited rules: ${(res.attestation.ruleRefs ?? []).join(', ')}`, 'muted'),
+        ],
+      };
+    }
+
     case 'channels': {
       const order = ['incoming', 'verified', 'main'] as const;
       return {
         nextState: currentState,
         lines: [
           promptLine,
-          textLine('Verification-Gated Channels (Zero Trust DAG Policy):', 'bold'),
+          textLine('Verification-Gated Channels (policy.toml quorum):', 'bold'),
           ...order.map((ch) => {
             const cid = currentState.bookmarks[ch];
             const c = cid ? currentState.commits[cid] : undefined;
-            const gate = ch === 'incoming' ? 'untrusted allowed' : 'requires sig OK + passed + 0 conflicts';
+            const req = currentState.policy[ch];
+            const gate = req.length === 0 ? 'open' : req.join('+');
             return makeLine(
               { text: `  ${ch.padEnd(10)}  `, tone: ch === 'main' ? 'green' : ch === 'verified' ? 'blue' : 'amber' },
               { text: cid ? shortHash(cid, 10) : '(unset)   ', tone: cid ? 'plain' : 'muted' },
@@ -1183,10 +1373,10 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         lines: [
           promptLine,
           textLine(
-            `[PROMOTED] channel "${chRaw}" -> ${shortHash(res.commit.id, 10)} [${res.commit.provenance.verification.toUpperCase()}]`,
+            `[PROMOTED] channel "${chRaw}" -> ${shortHash(res.commit.id, 10)} (quorum: ${res.report?.presentValid.join('+') || 'open'})`,
             'green'
           ),
-          textLine(`  change_id: ${res.commit.changeId} · agent: ${res.commit.provenance.agentId}`, 'muted'),
+          textLine(`  change_id: ${res.commit.changeId} · distinct signers enforced`, 'muted'),
         ],
       };
     }
@@ -1197,20 +1387,20 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         nextState: demo.state,
         lines: [
           promptLine,
-          textLine('Branchless DAG Test — ML Training Files Project (training-lab)', 'bold'),
-          textLine('  0 heavy Git branches created · 4 files ingested via FastCDC + BLAKE3', 'muted'),
+          textLine('Option B in Option A — Pinerung Training Project (pinerung-training)', 'bold'),
+          textLine(`  Docker judge: ${demo.state.policy.sonarImage} + ${demo.state.policy.scannerImage} · UML hash: ${demo.guidelinesHash}`, 'muted'),
           textLine(''),
-          textLine('1. Base training commit (signed & verified):', 'blue'),
-          textLine(`   ${shortHash(demo.baseCommit.id, 10)}  chg:${demo.baseCommit.changeId.slice(0, 8)}  training/{config.yaml,dataset_manifest.json,train.py,weights.bin}`),
-          textLine('2. Spawned 2 concurrent per-agent workspaces (shared CAS chunks):', 'blue'),
-          textLine(`   ws:lr-tuner   -> ${shortHash(demo.wsLrCommit.id, 10)}  [UNVERIFIED]  incoming channel`),
-          textLine(`   ws:fp8-quant  -> ${shortHash(demo.wsFp8Commit.id, 10)}  [VERIFIED]    weights dedup: ${demo.weightsStats.dedupPercent}% (${demo.weightsStats.reusedChunks}/${demo.weightsStats.totalChunks} chunks reused)`),
-          textLine('3. Zero Trust gate check on unverified ws:lr-tuner:', 'amber'),
-          textLine(`   ${demo.blockedReason}`, 'red'),
-          textLine('4. Promoted verified ws:fp8-quant through gated channels:', 'green'),
-          textLine(`   incoming -> verified -> main = ${shortHash(demo.wsFp8Commit.id, 10)} [VERIFIED]`, 'green'),
+          textLine('1. Seeded policy.toml, Docker SonarQube, PO-validated Pinerung UML & 96 KB weights:', 'blue'),
+          textLine(`   ${shortHash(demo.baseCommit.id, 10)}  4/4 distinct attestations (compiler + sonarqube + rag-review + human)`),
+          textLine('2. ws:lr-tuner (blocked BEFORE human review by Judge of Law):', 'amber'),
+          textLine(`   ${shortHash(demo.wsLrCommit.id, 10)}  SonarQube QG ERROR -> ${demo.lrBlockedReport.reasons.join('; ')}`, 'red'),
+          textLine('3. ws:fp8-quant (FastCDC weights dedup + Judge-of-Law pass):', 'blue'),
+          textLine(`   ${shortHash(demo.wsFp8Commit.id, 10)}  weights dedup: ${demo.weightsStats.dedupPercent}% (${demo.weightsStats.reusedChunks}/${demo.weightsStats.totalChunks} chunks reused)`),
+          textLine(`   main before PO sign-off: BLOCKED (${demo.mainBlockedBeforeHuman.reasons.join('; ')})`, 'amber'),
+          textLine('4. Product Owner signed attestation[human] -> promoted main:', 'green'),
+          textLine(`   incoming -> verified -> main = ${shortHash(demo.wsFp8Commit.id, 10)} (4/4 distinct keys OK)`, 'green'),
           textLine(''),
-          textLine('Inspect with: vrai log --graph   ·   vrai workspace   ·   vrai channels   ·   vrai chunks training/weights.bin', 'muted'),
+          textLine('Inspect: vrai attestations   ·   vrai policy   ·   vrai channels   ·   vrai log --graph', 'muted'),
         ],
       };
     }

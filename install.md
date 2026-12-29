@@ -103,7 +103,44 @@ vrai audit --limit 10
 vrai fsck
 ```
 
-## 6. Updating or Uninstalling
+## 6. Run Pinerung SonarQube Docker Stack (Judge of Law)
+
+The exported `vrai-rust-mvp.zip` workspace ships with the exact Docker container versions used in the Pinerung project:
+
+- **Server**: `sonarqube:10.6-community`
+- **Scanner**: `sonarsource/sonar-scanner-cli:5.0.1`
+- **Config files**: `docker-compose.sonarqube.yml`, `sonar-project.properties`, `policy.toml`, and `docs/pinerung-uml/`
+
+Start the local SonarQube server:
+
+```bash
+docker compose -f docker-compose.sonarqube.yml up -d sonarqube
+```
+
+Wait for the health check to pass, open `http://localhost:9000`, sign in with default credentials (`admin` / `admin`), set a new password, and generate a project token for `pinerung-vrai-training`.
+
+Run the containerized scanner against your repository:
+
+```bash
+export SONAR_TOKEN="squ_your_token_here"
+docker compose -f docker-compose.sonarqube.yml --profile scan run --rm sonar-scanner
+```
+
+The quality gate thresholds enforced in `policy.toml` require `bugs = 0`, `vulnerabilities = 0`, `security_hotspots = 0`, `coverage >= 80.0%`, `duplication <= 3.0%`, and `quality_gate = "OK"` before any change escalates for Product Owner `human` sign-off.
+
+### Run the Multi-Attestation Training Test
+
+```bash
+cargo test --test branchless_training
+```
+
+This verifies:
+- FastCDC chunk reuse across `training/weights.bin` variants
+- Distinct Ed25519 keys per role (`compiler`, `sonarqube`, `rag-review`, `human`)
+- Blocking `verified` on a failing SonarQube gate before human review
+- Blocking `main` until PO-validated Pinerung UML review and final `human` attestation are attached
+
+## 7. Updating or Uninstalling
 
 To upgrade after modifying or re-downloading the crate, re-run `cargo build --release --bin vrai` and overwrite `~/.local/bin/vrai` (or `/usr/local/bin/vrai`).
 
@@ -120,3 +157,5 @@ sudo rm -f /usr/local/bin/vrai
 - **`error: linker 'cc' not found`**: Install `build-essential` (Debian/Ubuntu) or `gcc` (Fedora/Arch).
 - **zstd compile error**: Install `pkg-config` and `libzstd-dev` (`sudo apt install -y pkg-config libzstd-dev`).
 - **`vrai: command not found`**: Check `echo $PATH` and confirm `~/.local/bin` (or `/usr/local/bin`) is listed.
+- **SonarQube exits during startup on Linux**: Raise `vm.max_map_count` (`sudo sysctl -w vm.max_map_count=262144`) so Elasticsearch boots cleanly.
+

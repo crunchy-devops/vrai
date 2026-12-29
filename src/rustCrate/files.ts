@@ -2,7 +2,7 @@ import JSZip from 'jszip';
 
 export interface CrateFile {
   path: string;
-  language: 'toml' | 'rust' | 'markdown';
+  language: 'toml' | 'rust' | 'markdown' | 'yaml' | 'properties' | 'uml';
   summary: string;
   content: string;
 }
@@ -39,7 +39,7 @@ zstd = "0.13"
   {
     path: 'README.md',
     language: 'markdown',
-    summary: 'What Vrai is, core architecture, solo vs server topology, and quick start.',
+    summary: 'What Vrai is, Option B multi-attestation architecture, policy.toml gates, Pinerung UML judge-of-law, Docker SonarQube, and training test.',
     content: `# Vrai — VeRsioning AI
 
 **Vrai** (*VeRsioning AI*) is a local-first, cryptographic version control system designed for Linux and built in Rust. It replaces legacy SHA-1 loose-file Git assumptions with a high-concurrency engine built for both solo developers and fleets of AI coding agents.
@@ -52,7 +52,30 @@ Conventional version control only proves *what* changed and roughly *who* claime
 - **FastCDC + Zstandard (\`zstd\`)**: Native variable-size chunking for source files, UML diagrams, and large binaries (no Git LFS hacks).
 - **Embedded \`redb\`**: Pure-Rust ACID B-tree for DAG metadata, file manifests, and immutable audit logs.
 - **Lock-Free Working Copy**: Jujutsu-style anonymous \`@\` snapshots and first-class resolvable conflict tree objects (no detached-HEAD limbo).
-- **Signed Provenance (Ed25519)**: Binds agent ID, prompt hash, tool-call trace, and compiler/test verification status directly into every commit.
+- **Multi-Attestation Provenance (Ed25519)**: Option B's signed \`attestations[]\` data model inside Option A's local-first footprint.
+
+## Zero Trust Judge-of-Law (Option B in Option A Footprint)
+
+Instead of a single mutable verification string, every commit carries a post-commit list of independently signed **\`attestations[]\`** bound to the exact \`tree_hash\`:
+
+| Role | Default Signer | Purpose |
+| :--- | :--- | :--- |
+| \`compiler\` | \`ci:cargo-runner\` | Deterministic build & test suite pass |
+| \`sonarqube\` | \`scanner:sonarqube-10.6\` | Docker SonarQube quality-gate thresholds + BLAKE3 report hash |
+| \`rag-review\` | \`agent:pinerung-rag-reviewer\` | Validates diff against PO/Team-validated Pinerung UML rules + \`guidelinesTreeHash\` |
+| \`human\` | \`human:product-owner\` | Final Product Owner sign-off *after* automated judges pass |
+
+**Separation of duties**: each role uses its own distinct Ed25519 signing key (in the browser console, BLAKE3 KDF-derived per-role keys).
+
+Promotion policy lives in \`policy.toml\`:
+
+- \`incoming\` — accepts untrusted anonymous/agent runs (\`required = []\`).
+- \`verified\` — requires \`["compiler", "sonarqube", "rag-review"]\` with distinct signers and zero unresolved conflicts.
+- \`main\` — requires \`["compiler", "sonarqube", "rag-review", "human"]\` with distinct signers.
+
+**PR, Merge & Conflict Law**: before a human is ever paged to review a PR, merge, or conflict resolution, the **judge of law** is:
+1. **SonarQube quality-gate thresholds** (\`sonarqube:10.6-community\` + \`sonarsource/sonar-scanner-cli:5.0.1\`: \`bugs=0\`, \`vulnerabilities=0\`, \`hotspots=0\`, \`coverage>=80%\`, \`duplication<=3%\`, gate \`OK\`).
+2. **Pinerung UML diagrams & design patterns** (\`docs/pinerung-uml/micro-requirements.uml\` and \`docs/pinerung-uml/patterns.md\`), validated by the **Product Owner and Team**.
 
 ## Monolith vs Server Topology
 
@@ -66,7 +89,7 @@ All core operations live inside \`crates/vcs-core\` behind the strict \`ObjectSt
 
 ## Build & Quick Start on Linux
 
-See [\`install.md\`](./install.md) for full setup instructions.
+See [\`install.md\`](./install.md) for Linux toolchain and Docker SonarQube setup.
 
 \`\`\`bash
 cargo test --workspace
@@ -80,15 +103,11 @@ mkdir ~/my-project && cd ~/my-project
 /path/to/vrai fsck
 \`\`\`
 
-## Branchless DAG Model & Training Test
+## Branchless DAG & Pinerung Training Test
 
-Vrai does not use heavy Git-style branches that lock the working directory. Instead, it uses:
+Vrai avoids heavy Git-style branches that lock the working directory, layering \`change_id\`, bookmarks, per-agent workspaces (\`ws:lr-tuner\`, \`ws:fp8-quant\`), and gated channels (\`incoming\` -> \`verified\` -> \`main\`) over shared FastCDC chunks.
 
-- **Anonymous DAG nodes** tracked by stable \`change_id\` alongside content-addressed BLAKE3 \`commit_id\`
-- **Bookmarks & gated channels** (\`incoming\` -> \`verified\` -> \`main\`) where \`verified\` and \`main\` require a valid Ed25519 signature, \`passed\` verification status, and zero unresolved conflicts
-- **Per-agent workspaces** (\`ws:lr-tuner\`, \`ws:fp8-quant\`) sharing immutable FastCDC + \`zstd\` chunks with zero duplication
-
-Run the branchless ML training-files integration test (\`crates/vcs-core/tests/branchless_training.rs\`):
+Run the Option B multi-attestation & Pinerung UML training integration test (\`crates/vcs-core/tests/branchless_training.rs\`):
 
 \`\`\`bash
 cargo test --test branchless_training
@@ -98,7 +117,7 @@ cargo test --test branchless_training
   {
     path: 'install.md',
     language: 'markdown',
-    summary: 'Step-by-step Linux prerequisites, build, install, and troubleshooting guide.',
+    summary: 'Step-by-step Linux prerequisites, build, install, Docker SonarQube 10.6 setup, and troubleshooting guide.',
     content: `# Installing Vrai on Linux
 
 ## 1. Prerequisites
@@ -106,6 +125,7 @@ cargo test --test branchless_training
 - Linux x86_64 or arm64 (Ubuntu, Debian, Fedora, Arch, Alpine, WSL2)
 - Rust toolchain (1.75+, 2021 edition) via \`rustup\`
 - C compiler & \`pkg-config\`
+- Docker Engine + Compose v2 (optional, for real local SonarQube scans)
 
 \`\`\`bash
 # Debian / Ubuntu
@@ -158,11 +178,40 @@ This creates:
 - \`.vrai/objects/\` — sharded BLAKE3 chunk store (\`<2-hex>/<hash>.zst\`)
 - \`.vrai/signing.key\` — local Ed25519 private signing key for commit provenance
 
-## 5. Troubleshooting
+## 5. Run Pinerung SonarQube Docker Stack
+
+The exported workspace includes \`docker-compose.sonarqube.yml\`, \`sonar-project.properties\`, and \`policy.toml\` pinned to Pinerung's container versions:
+
+- Server: \`sonarqube:10.6-community\`
+- Scanner: \`sonarsource/sonar-scanner-cli:5.0.1\`
+
+Start SonarQube:
+
+\`\`\`bash
+docker compose -f docker-compose.sonarqube.yml up -d sonarqube
+\`\`\`
+
+Wait until healthy (\`http://localhost:9000\`), log in (default \`admin\` / \`admin\`), change the password, and create a project token for \`pinerung-vrai-training\`.
+
+Run the scanner:
+
+\`\`\`bash
+export SONAR_TOKEN="squ_your_token_here"
+docker compose -f docker-compose.sonarqube.yml --profile scan run --rm sonar-scanner
+\`\`\`
+
+Verify the Pinerung training policy gate test:
+
+\`\`\`bash
+cargo test --test branchless_training
+\`\`\`
+
+## 6. Troubleshooting
 
 - **Missing linker \`cc\`**: Install \`build-essential\` (Debian/Ubuntu) or \`gcc\` (Fedora/Arch).
 - **\`zstd\` compile error**: Install \`pkg-config\` and \`libzstd-dev\`.
 - **\`vrai: command not found\`**: Confirm \`~/.local/bin\` (or \`/usr/local/bin\`) is in \`$PATH\`.
+- **SonarQube exits on Linux**: Check \`vm.max_map_count\` (\`sudo sysctl -w vm.max_map_count=262144\`) if Elasticsearch bootstrap fails.
 `,
   },
   {
@@ -693,6 +742,69 @@ pub enum VerificationStatus {
     Unverified,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "kebab-case")]
+pub enum AttestationKind {
+    Compiler,
+    Sonarqube,
+    RagReview,
+    Human,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignedAttestation {
+    pub kind: AttestationKind,
+    pub signer_id: String,
+    pub status: VerificationStatus,
+    pub summary: String,
+    pub report_hash: Option<String>,
+    pub guidelines_tree_hash: Option<String>,
+    pub rule_refs: Vec<String>,
+    pub bugs: u32,
+    pub vulnerabilities: u32,
+    pub hotspots: u32,
+    pub coverage: f32,
+    pub duplication: f32,
+    pub public_key_hex: String,
+    pub signature_hex: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyConfig {
+    pub verified_required: Vec<AttestationKind>,
+    pub main_required: Vec<AttestationKind>,
+    pub require_distinct_signers: bool,
+    pub max_bugs: u32,
+    pub max_vulnerabilities: u32,
+    pub max_hotspots: u32,
+    pub min_coverage: f32,
+    pub max_duplication: f32,
+}
+
+impl Default for PolicyConfig {
+    fn default() -> Self {
+        Self {
+            verified_required: vec![
+                AttestationKind::Compiler,
+                AttestationKind::Sonarqube,
+                AttestationKind::RagReview,
+            ],
+            main_required: vec![
+                AttestationKind::Compiler,
+                AttestationKind::Sonarqube,
+                AttestationKind::RagReview,
+                AttestationKind::Human,
+            ],
+            require_distinct_signers: true,
+            max_bugs: 0,
+            max_vulnerabilities: 0,
+            max_hotspots: 0,
+            min_coverage: 80.0,
+            max_duplication: 3.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProvenanceEnvelope {
     pub agent_id: String,
@@ -702,6 +814,8 @@ pub struct ProvenanceEnvelope {
     pub compiler_output: String,
     pub public_key_hex: String,
     pub signature_hex: String,
+    #[serde(default)]
+    pub attestations: Vec<SignedAttestation>,
 }
 
 pub struct SigningIdentity {
@@ -709,6 +823,12 @@ pub struct SigningIdentity {
 }
 
 impl SigningIdentity {
+    pub fn generate_ephemeral() -> Self {
+        Self {
+            signing_key: SigningKey::generate(&mut OsRng),
+        }
+    }
+
     pub fn load_or_generate(path: &Path) -> Result<Self> {
         if path.exists() {
             let bytes = hex::decode(fs::read_to_string(path)?.trim())?;
@@ -773,8 +893,141 @@ impl SigningIdentity {
             compiler_output: compiler_output.into(),
             public_key_hex: hex::encode(self.signing_key.verifying_key().to_bytes()),
             signature_hex: hex::encode(sig.to_bytes()),
+            attestations: Vec::new(),
         })
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sign_attestation(
+        &self,
+        tree_hash: &str,
+        kind: AttestationKind,
+        signer_id: &str,
+        status: VerificationStatus,
+        summary: &str,
+        report_hash: Option<String>,
+        guidelines_tree_hash: Option<String>,
+        rule_refs: Vec<String>,
+        bugs: u32,
+        vulnerabilities: u32,
+        hotspots: u32,
+        coverage: f32,
+        duplication: f32,
+    ) -> SignedAttestation {
+        let canonical = format!(
+            "vrai::att::v1|{}|{:?}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{:.2}|{:.2}",
+            tree_hash,
+            kind,
+            signer_id,
+            status,
+            summary,
+            report_hash.as_deref().unwrap_or(""),
+            guidelines_tree_hash.as_deref().unwrap_or(""),
+            rule_refs.join(","),
+            bugs,
+            vulnerabilities,
+            hotspots,
+            coverage,
+            duplication
+        );
+        let sig = self.signing_key.sign(canonical.as_bytes());
+        SignedAttestation {
+            kind,
+            signer_id: signer_id.to_string(),
+            status,
+            summary: summary.to_string(),
+            report_hash,
+            guidelines_tree_hash,
+            rule_refs,
+            bugs,
+            vulnerabilities,
+            hotspots,
+            coverage,
+            duplication,
+            public_key_hex: hex::encode(self.signing_key.verifying_key().to_bytes()),
+            signature_hex: hex::encode(sig.to_bytes()),
+        }
+    }
+}
+
+pub fn verify_attestation(tree_hash: &str, att: &SignedAttestation) -> Result<bool> {
+    let pk_bytes: [u8; 32] = hex::decode(&att.public_key_hex)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("bad attestation public key"))?;
+    let sig_bytes: [u8; 64] = hex::decode(&att.signature_hex)?
+        .try_into()
+        .map_err(|_| anyhow::anyhow!("bad attestation signature"))?;
+    let vk = VerifyingKey::from_bytes(&pk_bytes).context("invalid ed25519 key")?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    let canonical = format!(
+        "vrai::att::v1|{}|{:?}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{:.2}|{:.2}",
+        tree_hash,
+        att.kind,
+        att.signer_id,
+        att.status,
+        att.summary,
+        att.report_hash.as_deref().unwrap_or(""),
+        att.guidelines_tree_hash.as_deref().unwrap_or(""),
+        att.rule_refs.join(","),
+        att.bugs,
+        att.vulnerabilities,
+        att.hotspots,
+        att.coverage,
+        att.duplication
+    );
+    Ok(vk.verify(canonical.as_bytes(), &sig).is_ok())
+}
+
+pub fn evaluate_policy_gate(
+    policy: &PolicyConfig,
+    tree_hash: &str,
+    attestations: &[SignedAttestation],
+    channel: &str,
+) -> std::result::Result<(), Vec<String>> {
+    let required = match channel {
+        "verified" => &policy.verified_required,
+        "main" => &policy.main_required,
+        _ => return Ok(()),
+    };
+    let mut errors = Vec::new();
+    let mut seen_signers = std::collections::HashSet::new();
+
+    for role in required {
+        let Some(att) = attestations.iter().rev().find(|a| a.kind == *role) else {
+            errors.push(format!("missing attestation {:?}", role));
+            continue;
+        };
+        if !verify_attestation(tree_hash, att).unwrap_or(false) {
+            errors.push(format!("invalid signature on {:?}", role));
+            continue;
+        }
+        if att.status != VerificationStatus::Passed {
+            errors.push(format!("attestation {:?} did not pass", role));
+            continue;
+        }
+        if *role == AttestationKind::Sonarqube {
+            if att.bugs > policy.max_bugs {
+                errors.push(format!("SonarQube bugs={} > {}", att.bugs, policy.max_bugs));
+            }
+            if att.vulnerabilities > policy.max_vulnerabilities {
+                errors.push(format!("SonarQube vulns={} > {}", att.vulnerabilities, policy.max_vulnerabilities));
+            }
+            if att.hotspots > policy.max_hotspots {
+                errors.push(format!("SonarQube hotspots={} > {}", att.hotspots, policy.max_hotspots));
+            }
+            if att.coverage < policy.min_coverage {
+                errors.push(format!("SonarQube coverage={:.1}% < {:.1}%", att.coverage, policy.min_coverage));
+            }
+            if att.duplication > policy.max_duplication {
+                errors.push(format!("SonarQube duplication={:.1}% > {:.1}%", att.duplication, policy.max_duplication));
+            }
+        }
+        if policy.require_distinct_signers && !seen_signers.insert(att.public_key_hex.clone()) {
+            errors.push(format!("duplicate signing key for {:?}", role));
+        }
+    }
+
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 pub fn verify_envelope(
@@ -1069,176 +1322,271 @@ fn main() -> Result<()> {
   {
     path: 'crates/vcs-core/tests/branchless_training.rs',
     language: 'rust',
-    summary: 'Integration test demonstrating branchless DAG workspaces, FastCDC weights dedup, and gated channel promotion on an ML training project.',
+    summary: 'Integration test verifying Option B attestations[], SonarQube thresholds, Pinerung UML guidelines hash, distinct Ed25519 keys, and gated channel promotion.',
     content: `use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use vcs_core::provenance::{verify_envelope, VerificationStatus};
-use vcs_core::storage::{AuditEntry, AuditLog, DagStore, ObjectStore};
+use vcs_core::provenance::{
+    evaluate_policy_gate, AttestationKind, PolicyConfig, SigningIdentity, VerificationStatus,
+};
+use vcs_core::storage::{DagStore, ObjectStore};
 use vcs_core::VraiRepository;
-
-/// Minimal Zero Trust channel gate matching Vrai's branchless DAG policy.
-fn promote_channel(
-    repo: &VraiRepository,
-    channels: &mut BTreeMap<String, String>,
-    channel: &str,
-    commit_id: &str,
-) -> Result<(), String> {
-    let commit = repo
-        .db
-        .get_commit(commit_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("missing commit {}", commit_id))?;
-
-    if channel == "verified" || channel == "main" {
-        let sig_ok = verify_envelope(
-            &commit.change_id,
-            &commit.parents,
-            &commit.tree_hash,
-            &commit.author,
-            &commit.message,
-            &commit.provenance,
-        )
-        .map_err(|e| e.to_string())?;
-        if !sig_ok {
-            return Err("blocked: invalid Ed25519 provenance signature".into());
-        }
-        if commit.conflicts.iter().any(|c| !c.resolved) {
-            return Err("blocked: unresolved conflict objects".into());
-        }
-        if commit.provenance.verification != VerificationStatus::Passed {
-            return Err(format!(
-                "blocked: channel {} requires passed verification (got {:?})",
-                channel, commit.provenance.verification
-            ));
-        }
-    }
-
-    channels.insert(channel.to_string(), commit_id.to_string());
-    let _ = repo.db.append_audit(&AuditEntry::new(
-        "promote",
-        "policy-gate",
-        Some(commit_id),
-        &format!("promoted channel {} -> {}", channel, &commit_id[..10]),
-    ));
-    Ok(())
-}
 
 fn temp_repo_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("vrai-{}-{}", label, std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("training")).expect("create temp training dir");
+    fs::create_dir_all(dir.join("docs/pinerung-uml")).expect("create temp UML dir");
     dir
 }
 
 #[test]
-fn branchless_training_dag_workspaces_and_gated_channels() {
-    let root = temp_repo_dir("branchless-training");
+fn option_b_multi_attestation_pinerung_training_gate() {
+    let root = temp_repo_dir("option-b-training");
     let repo = VraiRepository::init(&root).expect("init empty vrai repo");
+    let policy = PolicyConfig::default();
 
-    // 1. Seed base ML training files (config + manifest + script + 128 KB synthetic weights)
-    let config_path = root.join("training/config.yaml");
-    let weights_path = root.join("training/weights.bin");
-    fs::write(&config_path, "model: mini-transformer\nprecision: fp16\nlearning_rate: 3e-4\n").unwrap();
-    fs::write(root.join("training/dataset_manifest.json"), r#"{"samples": 48200, "shards": 4}"#).unwrap();
-    fs::write(root.join("training/train.py"), "def run_epoch(lr):\n    return {'ok': True, 'lr': lr}\n").unwrap();
+    // 1. Seed PO-validated Pinerung UML rules + training files + 128 KB synthetic weights
+    fs::write(root.join("docs/pinerung-uml/micro-requirements.uml"), "@startuml\\n' PO + Team validated\\n@enduml\\n").unwrap();
+    fs::write(root.join("training/config.yaml"), "model: mini-transformer\\nprecision: fp16\\n").unwrap();
+    fs::write(root.join("training/train.py"), "def run_epoch(lr):\\n    return {'ok': True, 'lr': lr}\\n").unwrap();
 
     let mut weights = vec![0u8; 128 * 1024];
     for (i, b) in weights.iter_mut().enumerate() {
         *b = ((i * 37) ^ (i >> 4)) as u8;
     }
-    fs::write(&weights_path, &weights).unwrap();
+    fs::write(root.join("training/weights.bin"), &weights).unwrap();
 
+    let m_uml = repo.ingest_file("docs/pinerung-uml/micro-requirements.uml").unwrap();
     let m_cfg = repo.ingest_file("training/config.yaml").unwrap();
-    let m_ds = repo.ingest_file("training/dataset_manifest.json").unwrap();
     let m_py = repo.ingest_file("training/train.py").unwrap();
     let m_w = repo.ingest_file("training/weights.bin").unwrap();
     let base_chunks: HashSet<String> = m_w.chunks.iter().map(|c| c.hash.clone()).collect();
 
     let mut base_tree = BTreeMap::new();
+    base_tree.insert("docs/pinerung-uml/micro-requirements.uml".into(), m_uml.manifest_hash.clone());
     base_tree.insert("training/config.yaml".into(), m_cfg.manifest_hash);
-    base_tree.insert("training/dataset_manifest.json".into(), m_ds.manifest_hash);
     base_tree.insert("training/train.py".into(), m_py.manifest_hash);
     base_tree.insert("training/weights.bin".into(), m_w.manifest_hash);
 
-    let base_commit = repo
-        .commit_signed(
-            "training: seed base config and 128 KB weights",
-            "human:dev",
-            "bootstrap branchless ML training project",
-            VerificationStatus::Passed,
-            base_tree.clone(),
-        )
-        .unwrap();
+    // Separate cryptographic keys for separation of duties
+    let ci_key = SigningIdentity::generate_ephemeral();
+    let sonar_key = SigningIdentity::generate_ephemeral();
+    let rag_key = SigningIdentity::generate_ephemeral();
+    let po_key = SigningIdentity::generate_ephemeral();
 
-    // Lightweight DAG pointers (no Git branches!)
-    let mut workspaces: BTreeMap<String, String> = BTreeMap::new();
-    let mut channels: BTreeMap<String, String> = BTreeMap::new();
-    channels.insert("incoming".into(), base_commit.id.clone());
-    channels.insert("verified".into(), base_commit.id.clone());
-    channels.insert("main".into(), base_commit.id.clone());
-
-    // 2. Concurrent agent workspace 1: unverified LR experiment
-    fs::write(&config_path, "model: mini-transformer\nprecision: fp16\nlearning_rate: 1.5e-3\n").unwrap();
-    let m_lr_cfg = repo.ingest_file("training/config.yaml").unwrap();
-    let mut lr_tree = base_tree.clone();
-    lr_tree.insert("training/config.yaml".into(), m_lr_cfg.manifest_hash);
-
-    let ws_lr = repo
-        .commit_signed(
-            "exp(lr): test aggressive 1.5e-3 schedule",
-            "agent:lr-tuner",
-            "explore aggressive learning rate",
-            VerificationStatus::Unverified,
-            lr_tree,
-        )
-        .unwrap();
-    workspaces.insert("ws:lr-tuner".into(), ws_lr.id.clone());
-
-    // Allowed on untrusted 'incoming', BLOCKED on 'verified'
-    assert!(promote_channel(&repo, &mut channels, "incoming", &ws_lr.id).is_ok());
-    assert!(promote_channel(&repo, &mut channels, "verified", &ws_lr.id).is_err());
-
-    // 3. Concurrent agent workspace 2: verified fp8 run + tiny weights patch (shares FastCDC chunks)
-    fs::write(&config_path, "model: mini-transformer\nprecision: fp8\nlearning_rate: 3e-4\n").unwrap();
+    // 2. Patch training weights for fp8 workspace and confirm FastCDC chunk reuse
     weights[64 * 1024..64 * 1024 + 12].copy_from_slice(b"VRAI-FP8-OK!");
-    fs::write(&weights_path, &weights).unwrap();
-
-    let m_fp8_cfg = repo.ingest_file("training/config.yaml").unwrap();
+    fs::write(root.join("training/weights.bin"), &weights).unwrap();
     let m_fp8_w = repo.ingest_file("training/weights.bin").unwrap();
     let fp8_chunks: HashSet<String> = m_fp8_w.chunks.iter().map(|c| c.hash.clone()).collect();
-    let reused = base_chunks.intersection(&fp8_chunks).count();
-    assert!(reused > 0, "FastCDC must reuse unchanged weight chunks across workspaces");
+    assert!(base_chunks.intersection(&fp8_chunks).count() > 0);
 
     let mut fp8_tree = base_tree;
-    fp8_tree.insert("training/config.yaml".into(), m_fp8_cfg.manifest_hash);
     fp8_tree.insert("training/weights.bin".into(), m_fp8_w.manifest_hash);
-
-    let ws_fp8 = repo
+    let mut commit = repo
         .commit_signed(
-            "train(fp8): quantize checkpoint and pass eval gate",
+            "train(fp8): quantize checkpoint",
             "agent:fp8-quant",
-            "quantize checkpoint to fp8",
+            "quantize weights matching Pinerung UML",
             VerificationStatus::Passed,
             fp8_tree,
         )
         .unwrap();
-    workspaces.insert("ws:fp8-quant".into(), ws_fp8.id.clone());
 
-    // 4. Promote verified run cleanly through incoming -> verified -> main
-    assert!(promote_channel(&repo, &mut channels, "incoming", &ws_fp8.id).is_ok());
-    assert!(promote_channel(&repo, &mut channels, "verified", &ws_fp8.id).is_ok());
-    assert!(promote_channel(&repo, &mut channels, "main", &ws_fp8.id).is_ok());
-    assert_eq!(channels.get("main"), Some(&ws_fp8.id));
-    assert_eq!(workspaces.len(), 2);
+    // 3. Failing SonarQube attestation blocks verified BEFORE human review
+    let bad_sonar = sonar_key.sign_attestation(
+        &commit.tree_hash,
+        AttestationKind::Sonarqube,
+        "scanner:sonarqube-10.6",
+        VerificationStatus::Failed,
+        "QG ERROR bugs=2 cov=61.2%",
+        None,
+        None,
+        vec!["SQ-QG-COV>=80".into()],
+        2, 1, 1, 61.2, 6.4,
+    );
+    commit.provenance.attestations.push(bad_sonar);
+    assert!(evaluate_policy_gate(&policy, &commit.tree_hash, &commit.provenance.attestations, "verified").is_err());
 
-    // Every stored chunk must pass BLAKE3 integrity verification
+    // 4. Attach passing distinct attestations (compiler + sonarqube + rag-review)
+    commit.provenance.attestations.push(ci_key.sign_attestation(
+        &commit.tree_hash,
+        AttestationKind::Compiler,
+        "ci:cargo-runner",
+        VerificationStatus::Passed,
+        "cargo test ok",
+        None, None, vec![], 0, 0, 0, 100.0, 0.0,
+    ));
+    commit.provenance.attestations.push(sonar_key.sign_attestation(
+        &commit.tree_hash,
+        AttestationKind::Sonarqube,
+        "scanner:sonarqube-10.6",
+        VerificationStatus::Passed,
+        "QG OK bugs=0 cov=89.4%",
+        None, None, vec!["SQ-QG-BUGS=0".into(), "SQ-QG-COV>=80".into()],
+        0, 0, 0, 89.4, 1.2,
+    ));
+    commit.provenance.attestations.push(rag_key.sign_attestation(
+        &commit.tree_hash,
+        AttestationKind::RagReview,
+        "agent:pinerung-rag-reviewer",
+        VerificationStatus::Passed,
+        "Matches PO-validated Pinerung UML",
+        None,
+        Some(m_uml.manifest_hash),
+        vec!["UML-MR-01".into(), "UML-MR-03".into()],
+        0, 0, 0, 0.0, 0.0,
+    ));
+
+    // verified PASSES; main MUST still block until PO human attestation!
+    assert!(evaluate_policy_gate(&policy, &commit.tree_hash, &commit.provenance.attestations, "verified").is_ok());
+    assert!(evaluate_policy_gate(&policy, &commit.tree_hash, &commit.provenance.attestations, "main").is_err());
+
+    // 5. Product Owner signs final human attestation -> main PASSES
+    commit.provenance.attestations.push(po_key.sign_attestation(
+        &commit.tree_hash,
+        AttestationKind::Human,
+        "human:product-owner",
+        VerificationStatus::Passed,
+        "PO sign-off after judge-of-law gates",
+        None, None, vec![], 0, 0, 0, 0.0, 0.0,
+    ));
+    assert!(evaluate_policy_gate(&policy, &commit.tree_hash, &commit.provenance.attestations, "main").is_ok());
+    repo.db.put_commit(&commit).unwrap();
+
     for h in repo.cas.list_chunks().unwrap() {
         assert!(repo.cas.get_chunk(&h).is_ok());
     }
-
     let _ = fs::remove_dir_all(&root);
 }
+`,
+  },
+  {
+    path: 'policy.toml',
+    language: 'toml',
+    summary: 'Zero Trust promotion policy defining required attestations for verified and main plus SonarQube thresholds.',
+    content: `# Vrai Zero Trust Promotion Policy (Option B model inside Option A solo footprint)
+[gates.incoming]
+required = []
+
+[gates.verified]
+required = ["compiler", "sonarqube", "rag-review"]
+require_distinct_signers = true
+
+[gates.main]
+required = ["compiler", "sonarqube", "rag-review", "human"]
+require_distinct_signers = true
+
+[sonarqube.thresholds]
+max_bugs = 0
+max_vulnerabilities = 0
+max_security_hotspots = 0
+min_coverage = 80.0
+max_duplication = 3.0
+quality_gate = "OK"
+
+[sonarqube.docker]
+server_image = "sonarqube:10.6-community"
+scanner_image = "sonarsource/sonar-scanner-cli:5.0.1"
+
+[guidelines]
+source = "docs/pinerung-uml/"
+require_po_validated = true
+`,
+  },
+  {
+    path: 'docker-compose.sonarqube.yml',
+    language: 'yaml',
+    summary: 'Docker Compose stack for Pinerung SonarQube 10.6-community server and sonar-scanner-cli:5.0.1.',
+    content: `services:
+  sonarqube:
+    image: sonarqube:10.6-community
+    container_name: vrai-sonarqube
+    ports:
+      - "9000:9000"
+    environment:
+      SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: "true"
+    volumes:
+      - sonarqube_data:/opt/sonarqube/data
+      - sonarqube_logs:/opt/sonarqube/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:9000/api/system/status | grep -q UP"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  sonar-scanner:
+    image: sonarsource/sonar-scanner-cli:5.0.1
+    container_name: vrai-sonar-scanner
+    depends_on:
+      sonarqube:
+        condition: service_healthy
+    environment:
+      SONAR_HOST_URL: http://sonarqube:9000
+      SONAR_TOKEN: \${SONAR_TOKEN}
+    volumes:
+      - .:/usr/src
+    profiles: ["scan"]
+
+volumes:
+  sonarqube_data:
+  sonarqube_logs:
+`,
+  },
+  {
+    path: 'sonar-project.properties',
+    language: 'properties',
+    summary: 'SonarQube project key and scan source paths matching Pinerung quality gate setup.',
+    content: `sonar.projectKey=pinerung-vrai-training
+sonar.projectName=Vrai Training & Zero Trust MVP
+sonar.sources=src,crates,training
+sonar.exclusions=target/**,node_modules/**,.vrai/**,**/*.bin
+sonar.sourceEncoding=UTF-8
+sonar.qualitygate.wait=true
+`,
+  },
+  {
+    path: 'docs/pinerung-uml/micro-requirements.uml',
+    language: 'uml',
+    summary: 'PO & Team validated Pinerung UML micro-requirements flow for RAG reviewer attestations.',
+    content: `@startuml
+' validated_by: Product Owner + Team (Pinerung micro-requirements v1.2)
+title Pinerung Micro-Requirements & Zero Trust Gate Flow
+
+actor "AI Coding Agent" as Agent
+participant "Vrai DAG\\n(incoming)" as DAG
+participant "CI Compiler\\nGate" as CI
+participant "SonarQube Docker\\n(10.6-community)" as Sonar
+participant "RAG Reviewer\\n(PO UML Rules)" as RAG
+actor "Product Owner" as PO
+
+Agent -> DAG : Submit ws:<agent> node (no branch lock)
+DAG -> CI : MR-01 deterministic build & tests
+CI --> DAG : sign attestation[compiler]
+DAG -> Sonar : MR-02 sonar-scanner-cli:5.0.1 thresholds
+Sonar --> DAG : sign attestation[sonarqube] + report BLAKE3
+DAG -> RAG : MR-03 validate diff vs PO-validated UML & patterns
+RAG --> DAG : sign attestation[rag-review] + guidelinesTreeHash
+note over DAG : verified channel requires all 3 distinct signatures
+DAG -> PO : Only compliant nodes escalate for human review
+PO --> DAG : MR-04 sign attestation[human] -> promote main
+@enduml
+`,
+  },
+  {
+    path: 'docs/pinerung-uml/patterns.md',
+    language: 'markdown',
+    summary: 'PO & Team validated Pinerung design patterns referenced by RAG review attestations.',
+    content: `# Pinerung Validated Design Patterns & RAG Rules
+
+Validated by: **Product Owner + Team**
+
+- **UML-MR-01 (Lock-Free Isolation)**: Agents mutate code only inside isolated \`ws:<agent>\` pointers; never bypass DAG commits.
+- **UML-MR-02 (Judge of Law — SonarQube)**: Before human review, \`sonarqube:10.6-community\` must report \`bugs=0\`, \`vulnerabilities=0\`, \`hotspots=0\`, \`coverage>=80%\`, \`duplication<=3%\`, and gate \`OK\`.
+- **UML-MR-03 (Separation of Duties)**: Distinct cryptographic keys sign \`compiler\`, \`sonarqube\`, \`rag-review\`, and \`human\` attestations bound to the exact \`tree_hash\`.
+- **PATTERN-TRAIT-STORE**: Keep core logic behind \`ObjectStore + DagStore + AuditLog\` traits.
+- **PATTERN-CAS-REPORT**: Store SonarQube JSON and RAG review outputs directly inside Vrai's BLAKE3 chunk store.
 `,
   },
 ];

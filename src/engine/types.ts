@@ -1,5 +1,49 @@
 export type VerificationStatus = 'passed' | 'failed' | 'unverified';
 
+export type AttestationKind = 'compiler' | 'sonarqube' | 'rag-review' | 'human';
+
+export interface SignedAttestation {
+  kind: AttestationKind;
+  signerId: string;
+  keyFingerprint: string;
+  status: 'passed' | 'failed' | 'pending';
+  summary: string;
+  /** BLAKE3 digest of stored report JSON (SonarQube report / RAG review / build log) */
+  reportHash?: string;
+  /** Cited Pinerung UML micro-requirement IDs, design patterns, or SonarQube gate IDs */
+  ruleRefs?: string[];
+  /** BLAKE3 digest of PO/Team-validated Pinerung UML & design pattern guidelines */
+  guidelinesTreeHash?: string;
+  /** Structured quality gate metrics (bugs, vulnerabilities, hotspots, coverage, duplication) */
+  metrics?: Record<string, string | number>;
+  timestamp: string;
+  /** 64-char hex BLAKE3-Keyed MAC signed with this role's independent key */
+  signature: string;
+}
+
+export interface SonarThresholds {
+  maxBugs: number;
+  maxVulnerabilities: number;
+  maxSecurityHotspots: number;
+  minCoverage: number;
+  maxDuplication: number;
+  qualityGate: string;
+}
+
+export interface PolicyConfig {
+  incoming: AttestationKind[];
+  verified: AttestationKind[];
+  main: AttestationKind[];
+  requireDistinctSigners: boolean;
+  sonar: SonarThresholds;
+  guidelinesSource: string;
+  requirePoValidated: boolean;
+  sonarImage: string;
+  scannerImage: string;
+}
+
+export type RoleKeyMap = Record<AttestationKind, string>;
+
 export interface StoredChunk {
   /** 64-char hex BLAKE3 digest */
   hash: string;
@@ -46,6 +90,8 @@ export interface ProvenancePayload {
   signature: string;
   /** Key fingerprint (first 16 hex chars of BLAKE3(signingKey)) */
   keyFingerprint: string;
+  /** Independent role-signed attestations binding proofs to this commit's treeHash */
+  attestations: SignedAttestation[];
   /** Deliberately flipped flag when running tamper tests */
   tampered?: boolean;
 }
@@ -100,6 +146,7 @@ export interface AuditEntry {
     | 'checkout'
     | 'bookmark'
     | 'promote'
+    | 'attest'
     | 'fsck';
   actor: string;
   commitId?: string;
@@ -134,6 +181,10 @@ export interface VraiRepoState {
   /** 64-char hex (32-byte) local repo signing key for keyed BLAKE3 provenance MAC */
   signingKeyHex: string;
   keyFingerprint: string;
+  /** Distinct derived 32-byte keys per attestation role (separation of duties) */
+  roleKeys: RoleKeyMap;
+  /** Active policy.toml configuration parsed for promotion gates */
+  policy: PolicyConfig;
   /** Current working-copy commit ID (equivalent to @ in Jujutsu) */
   headCommitId: string;
   /** Bookmarks & verification-gated channel pointers (name -> commit ID) */
