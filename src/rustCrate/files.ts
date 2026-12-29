@@ -137,7 +137,19 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
 source "$HOME/.cargo/env"
 \`\`\`
 
-## 2. Extract, Test, and Build
+## 2. Get, Extract, Test, and Build the Crate
+
+In Rust, a **crate** is simply a software package or project. If you need a fresh copy of \`vrai-rust-mvp.zip\`:
+
+1. **Open or start the Vrai web app** — use the hosted browser preview, or run locally (requires Node.js):
+   \`\`\`bash
+   npm install
+   npm run dev
+   # open http://localhost:3000
+   \`\`\`
+2. Click the green **Download Crate** button in the top-right corner of the header bar (or the download icon in the **Rust Crate** tab) to save \`vrai-rust-mvp.zip\`.
+
+Then extract, test, and build:
 
 \`\`\`bash
 unzip vrai-rust-mvp.zip

@@ -24,9 +24,23 @@ rustc --version
 cargo --version
 ```
 
-## 2. Extract and Test the Crate
+## 2. Get the Rust Source Bundle (`vrai-rust-mvp.zip`)
 
-Click **Download Crate** inside the Vrai web app to download `vrai-rust-mvp.zip`, then unpack and run the test suite:
+In Rust, a **crate** is simply a software package or project. You export the Vrai Rust crate from the Vrai web app:
+
+1. **Open or start the Vrai web app**:
+   - **Hosted preview**: Open the Vrai app directly in your browser preview pane.
+   - **Local machine (requires Node.js)**: From the web app project folder, run:
+     ```bash
+     npm install
+     npm run dev
+     ```
+     Then open `http://localhost:3000` in your browser.
+2. **Download the crate**:
+   - Click the green **Download Crate** button in the top-right corner of the header bar (or click the download icon inside the **Rust Crate** tab).
+   - Your browser will save **`vrai-rust-mvp.zip`**, which contains the Rust source code (`crates/vcs-core`, `crates/vrai-cli`), tests, `policy.toml`, Docker SonarQube files, and Pinerung UML rules.
+
+Unpack the zip file and run the test suite:
 
 ```bash
 unzip vrai-rust-mvp.zip
