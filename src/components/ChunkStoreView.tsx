@@ -84,7 +84,6 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
   const handleRealFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    // Cap at 1 MB in browser localStorage preview
     const maxBytes = 1024 * 1024;
     if (file.size > maxBytes) {
       setStatusMessage(`File ${file.name} exceeds 1 MB browser preview limit. Use the Rust CLI locally for huge binaries.`);
@@ -102,49 +101,55 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
       updatedAt: new Date().toISOString(),
     };
     const snap = snapshotWorkingCopy(draft, { reason: `upload ${path}`, actor: 'human:dev' });
-    setSelectedPath(path);
-    const stat = snap.stats.find((s) => s.path === path);
-    setStatusMessage(
-      `Uploaded & chunked ${path} (${formatBytes(buf.length)}) -> ${stat?.totalChunks ?? 0} FastCDC slices.`
-    );
+    if (snap.blockedPaths.length > 0) {
+      setStatusMessage(`Security block: ${snap.blockedPaths[0].reason}`);
+    } else if (snap.ignoredPaths.length > 0) {
+      setStatusMessage(`Ignored: ${snap.ignoredPaths[0].reason}`);
+    } else {
+      setSelectedPath(path);
+      const stat = snap.stats.find((s) => s.path === path);
+      setStatusMessage(
+        `Uploaded & chunked ${path} (${formatBytes(buf.length)}) -> ${stat?.totalChunks ?? 0} FastCDC slices.`
+      );
+    }
     onRepoChange(snap.state);
     e.target.value = '';
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#0b0e11]">
+    <div className="flex-1 overflow-y-auto bg-canvas">
       <div className="max-w-[1200px] mx-auto px-6 py-6 space-y-6">
         {/* Top Summary Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-6 pb-6 border-b border-[#232a35] font-mono tabular-nums">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-6 pb-6 border-b border-border-hairline font-mono tabular-nums">
           <div>
-            <div className="text-xs font-sans text-[#6e7a88]">Unique BLAKE3 Chunks</div>
-            <div className="text-2xl font-semibold text-[#e6edf3] mt-1">{storeStats.chunkCount}</div>
+            <div className="text-xs font-sans text-ink-dim">Unique BLAKE3 Chunks</div>
+            <div className="text-2xl font-semibold text-ink-strong mt-1">{storeStats.chunkCount}</div>
           </div>
           <div>
-            <div className="text-xs font-sans text-[#6e7a88]">Logical Bytes (All Commits)</div>
-            <div className="text-2xl font-semibold text-[#e6edf3] mt-1">{formatBytes(storeStats.logicalTotal)}</div>
+            <div className="text-xs font-sans text-ink-dim">Logical Bytes (All Commits)</div>
+            <div className="text-2xl font-semibold text-ink-strong mt-1">{formatBytes(storeStats.logicalTotal)}</div>
           </div>
           <div>
-            <div className="text-xs font-sans text-[#6e7a88]">Estimated zstd Disk Usage</div>
-            <div className="text-2xl font-semibold text-[#3fb950] mt-1">{formatBytes(storeStats.totalComp)}</div>
+            <div className="text-xs font-sans text-ink-dim">Estimated zstd Disk Usage</div>
+            <div className="text-2xl font-semibold text-terminal-green mt-1">{formatBytes(storeStats.totalComp)}</div>
           </div>
           <div>
-            <div className="text-xs font-sans text-[#6e7a88]">Combined CDC + zstd Savings</div>
-            <div className="text-2xl font-semibold text-[#3fb950] mt-1">{storeStats.dedupRatio}%</div>
+            <div className="text-xs font-sans text-ink-dim">Combined CDC + zstd Savings</div>
+            <div className="text-2xl font-semibold text-terminal-green mt-1">{storeStats.dedupRatio}%</div>
           </div>
         </div>
 
         {/* Action Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2 text-sm text-[#e6edf3]">
-            <Database className="w-4 h-4 text-[#3fb950]" aria-hidden="true" />
+          <div className="flex items-center gap-2 text-sm text-ink-strong">
+            <Database className="w-4 h-4 text-terminal-green" aria-hidden="true" />
             <h2 className="font-semibold">FastCDC Variable-Size Chunk Inspector</h2>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleGenerateBinary}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#161b22] hover:bg-[#232a35] text-[#e6edf3] rounded transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface-raised hover:bg-surface-hover text-ink border border-border-hairline rounded transition-colors cursor-pointer whitespace-nowrap"
             >
               <Binary className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Generate 128 KB Binary</span>
@@ -153,7 +158,7 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
               type="button"
               onClick={handleMutateActive}
               disabled={!activePath}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#161b22] hover:bg-[#232a35] text-[#d29922] rounded transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-surface-raised hover:bg-surface-hover text-terminal-amber border border-border-hairline rounded transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               <span>Mutate 18 Bytes & Re-Chunk</span>
             </button>
@@ -167,7 +172,7 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#3fb950] text-[#0b0e11] hover:bg-[#4ec85f] rounded transition-colors cursor-pointer whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-terminal-green text-accent-ink hover:bg-terminal-green-hover rounded transition-colors cursor-pointer whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Ingest Local File</span>
@@ -176,15 +181,15 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
         </div>
 
         {statusMessage && (
-          <div className="px-3.5 py-2.5 rounded bg-[#11151b] border border-[#232a35] font-mono text-xs text-[#3fb950]">
+          <div className="px-3.5 py-2.5 rounded bg-surface border border-border-hairline font-mono text-xs text-terminal-green">
             {statusMessage}
           </div>
         )}
 
         {/* Split: Tracked File Selector + Chunk Map & Table */}
         <div className="grid grid-cols-1 lg:grid-cols-[240px_minmax(0,1fr)] gap-6">
-          <div className="bg-[#11151b] border border-[#232a35] rounded p-3 self-start">
-            <div className="text-xs font-semibold text-[#9ba6b2] px-2 pb-2 mb-1 border-b border-[#232a35]">
+          <div className="bg-surface border border-border-hairline rounded p-3 self-start">
+            <div className="text-xs font-semibold text-ink-muted px-2 pb-2 mb-1 border-b border-border-hairline">
               Tracked Files (@)
             </div>
             <ul className="space-y-0.5">
@@ -197,11 +202,11 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
                       type="button"
                       onClick={() => setSelectedPath(p)}
                       className={`w-full px-2 py-2 rounded text-left flex items-center justify-between gap-2 text-xs font-mono transition-colors cursor-pointer ${
-                        active ? 'bg-[#161b22] text-[#3fb950]' : 'text-[#e6edf3] hover:bg-[#161b22]/60'
+                        active ? 'bg-surface-raised text-terminal-green' : 'text-ink hover:bg-surface-raised/60'
                       }`}
                     >
                       <span className="truncate">{p}</span>
-                      <span className="text-[11px] text-[#6e7a88] tabular-nums shrink-0">
+                      <span className="text-[11px] text-ink-dim tabular-nums shrink-0">
                         {m?.chunks.length ?? 0}ch
                       </span>
                     </button>
@@ -215,16 +220,16 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
             {manifest ? (
               <>
                 {/* Visual Variable-Width Chunk Map */}
-                <div className="p-4 bg-[#11151b] border border-[#232a35] rounded space-y-3">
+                <div className="p-4 bg-surface border border-border-hairline rounded space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="font-mono font-semibold text-[#e6edf3]">{manifest.path}</span>
-                    <span className="font-mono text-[#9ba6b2] tabular-nums">
+                    <span className="font-mono font-semibold text-ink-strong">{manifest.path}</span>
+                    <span className="font-mono text-ink-muted tabular-nums">
                       {formatBytes(manifest.totalSize)} · {manifest.chunks.length} variable chunks · BLAKE3{' '}
                       {shortHash(manifest.contentHash, 14)}
                     </span>
                   </div>
                   <div
-                    className="flex w-full h-10 rounded overflow-hidden border border-[#232a35] bg-[#0b0e11]"
+                    className="flex w-full h-10 rounded overflow-hidden border border-border-hairline bg-canvas"
                     role="img"
                     aria-label="FastCDC chunk boundary distribution"
                   >
@@ -237,30 +242,30 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
                           key={`${ref.hash}-${idx}`}
                           style={{ width: `${pct}%` }}
                           title={`Chunk #${idx} | offset ${ref.offset} | ${formatBytes(ref.length)} | refs: ${ch?.refCount ?? 1} | ${shortHash(ref.hash, 12)}`}
-                          className={`h-full border-r border-[#0b0e11] transition-opacity hover:opacity-80 ${
-                            reused ? 'bg-[#3fb950]/70' : 'bg-[#58a6ff]/65'
+                          className={`h-full border-r border-canvas transition-opacity hover:opacity-80 ${
+                            reused ? 'bg-terminal-green/75' : 'bg-terminal-blue/70'
                           }`}
                         />
                       );
                     })}
                   </div>
-                  <div className="flex items-center gap-5 text-[11px] text-[#9ba6b2]">
+                  <div className="flex items-center gap-5 text-[11px] text-ink-muted">
                     <span>
-                      <span className="inline-block w-2.5 h-2.5 bg-[#3fb950]/70 mr-1.5 align-middle" />
+                      <span className="inline-block w-2.5 h-2.5 bg-terminal-green/75 mr-1.5 align-middle" />
                       Reused across commits / files (refCount &gt; 1)
                     </span>
                     <span>
-                      <span className="inline-block w-2.5 h-2.5 bg-[#58a6ff]/65 mr-1.5 align-middle" />
+                      <span className="inline-block w-2.5 h-2.5 bg-terminal-blue/70 mr-1.5 align-middle" />
                       Unique single-reference chunk
                     </span>
                   </div>
                 </div>
 
                 {/* Dense Monospace Chunk Table */}
-                <div className="overflow-x-auto bg-[#11151b] border border-[#232a35] rounded">
+                <div className="overflow-x-auto bg-surface border border-border-hairline rounded">
                   <table className="w-full text-left font-mono text-xs tabular-nums">
                     <thead>
-                      <tr className="border-b border-[#232a35] text-[#6e7a88]">
+                      <tr className="border-b border-border-hairline text-ink-dim">
                         <th className="py-2.5 px-3 font-medium">Idx</th>
                         <th className="py-2.5 px-3 font-medium text-right">Offset</th>
                         <th className="py-2.5 px-3 font-medium text-right">Raw</th>
@@ -269,22 +274,22 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
                         <th className="py-2.5 px-3 font-medium">Shard / BLAKE3 Object Path</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-[#1d242e]">
+                    <tbody className="divide-y divide-border-subtle">
                       {manifest.chunks.map((ref, idx) => {
                         const ch = repo.chunks[ref.hash];
                         const reused = (ch?.refCount ?? 1) > 1;
                         return (
-                          <tr key={`${ref.hash}-${idx}`} className="hover:bg-[#161b22]">
-                            <td className="py-2 px-3 text-[#6e7a88]">{idx}</td>
-                            <td className="py-2 px-3 text-right text-[#e6edf3]">{ref.offset}</td>
-                            <td className="py-2 px-3 text-right text-[#e6edf3]">{formatBytes(ref.length)}</td>
-                            <td className="py-2 px-3 text-right text-[#9ba6b2]">
+                          <tr key={`${ref.hash}-${idx}`} className="hover:bg-surface-raised">
+                            <td className="py-2 px-3 text-ink-dim">{idx}</td>
+                            <td className="py-2 px-3 text-right text-ink">{ref.offset}</td>
+                            <td className="py-2 px-3 text-right text-ink">{formatBytes(ref.length)}</td>
+                            <td className="py-2 px-3 text-right text-ink-muted">
                               {formatBytes(ch?.compressedSize ?? ref.length)}
                             </td>
-                            <td className={`py-2 px-3 text-right ${reused ? 'text-[#3fb950]' : 'text-[#9ba6b2]'}`}>
+                            <td className={`py-2 px-3 text-right ${reused ? 'text-terminal-green' : 'text-ink-muted'}`}>
                               {ch?.refCount ?? 1}
                             </td>
-                            <td className="py-2 px-3 text-[#58a6ff] truncate max-w-[360px]">
+                            <td className="py-2 px-3 text-terminal-blue truncate max-w-[360px]">
                               .vrai/objects/{ch?.shard ?? ref.hash.slice(0, 2)}/{ref.hash.slice(0, 32)}….zst
                             </td>
                           </tr>
@@ -295,7 +300,7 @@ export const ChunkStoreView: React.FC<ChunkStoreViewProps> = ({ repo, onRepoChan
                 </div>
               </>
             ) : (
-              <div className="p-8 bg-[#11151b] border border-[#232a35] rounded text-xs text-[#9ba6b2]">
+              <div className="p-8 bg-surface border border-border-hairline rounded text-xs text-ink-muted">
                 Select or ingest a file to inspect FastCDC chunk boundaries.
               </div>
             )}

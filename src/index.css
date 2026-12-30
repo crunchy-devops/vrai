@@ -1,23 +1,136 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
-@theme {
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --v-canvas: #0b0e11;
+  --v-header: #0e1217;
+  --v-surface: #11151b;
+  --v-surface-raised: #161b22;
+  --v-surface-hover: #232a35;
+  --v-border: #232a35;
+  --v-border-subtle: #1d242e;
+  --v-border-strong: #303947;
+
+  --v-ink: #e6edf3;
+  --v-ink-strong: #f0f6fc;
+  --v-ink-muted: #9ba6b2;
+  --v-ink-dim: #768390;
+
+  --v-accent: #3fb950;
+  --v-accent-hover: #4ec85f;
+  --v-accent-ink: #0b0e11;
+  --v-amber: #d29922;
+  --v-red: #f85149;
+  --v-red-hover: #2d1618;
+  --v-blue: #58a6ff;
+  --v-scrim: rgba(0, 0, 0, 0.72);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --v-canvas: #f3f5f8;
+  --v-header: #e7ecf2;
+  --v-surface: #eceff4;
+  --v-surface-raised: #dfe5ec;
+  --v-surface-hover: #d2dae4;
+  --v-border: #cbd5e1;
+  --v-border-subtle: #dbe2ea;
+  --v-border-strong: #94a3b8;
+
+  --v-ink: #1e293b;
+  --v-ink-strong: #0f172a;
+  --v-ink-muted: #475569;
+  --v-ink-dim: #5b6b80;
+
+  --v-accent: #15803d;
+  --v-accent-hover: #166534;
+  --v-accent-ink: #ffffff;
+  --v-amber: #9a5b00;
+  --v-red: #b91c1c;
+  --v-red-hover: #fee2e2;
+  --v-blue: #1d4ed8;
+  --v-scrim: rgba(15, 23, 42, 0.45);
+}
+
+:root[data-theme="yellowish"] {
+  color-scheme: light;
+  --v-canvas: #fdf6dc;
+  --v-header: #f4e6b4;
+  --v-surface: #f7ecc6;
+  --v-surface-raised: #eee0aa;
+  --v-surface-hover: #e5d18e;
+  --v-border: #d9c586;
+  --v-border-subtle: #e7d7a3;
+  --v-border-strong: #bfa65e;
+
+  --v-ink: #2d240f;
+  --v-ink-strong: #1c1506;
+  --v-ink-muted: #5c4c26;
+  --v-ink-dim: #6e5d33;
+
+  --v-accent: #1f6f3b;
+  --v-accent-hover: #18582e;
+  --v-accent-ink: #fdf6dc;
+  --v-amber: #8f4f00;
+  --v-red: #b42318;
+  --v-red-hover: #f5d3c8;
+  --v-blue: #1b4d89;
+  --v-scrim: rgba(45, 36, 15, 0.45);
+}
+
+:root[data-theme="white"] {
+  color-scheme: light;
+  --v-canvas: #ffffff;
+  --v-header: #ffffff;
+  --v-surface: #fafafa;
+  --v-surface-raised: #f4f4f5;
+  --v-surface-hover: #e4e4e7;
+  --v-border: #e4e4e7;
+  --v-border-subtle: #f0f0f2;
+  --v-border-strong: #a1a1aa;
+
+  --v-ink: #18181b;
+  --v-ink-strong: #09090b;
+  --v-ink-muted: #52525b;
+  --v-ink-dim: #676771;
+
+  --v-accent: #166534;
+  --v-accent-hover: #14532d;
+  --v-accent-ink: #ffffff;
+  --v-amber: #9a3412;
+  --v-red: #b91c1c;
+  --v-red-hover: #fee2e2;
+  --v-blue: #1d4ed8;
+  --v-scrim: rgba(9, 9, 11, 0.4);
+}
+
+@theme inline {
   --font-sans: "Manrope", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
-  --color-canvas: #0b0e11;
-  --color-surface: #11151b;
-  --color-surface-raised: #161b22;
-  --color-border-hairline: #232a35;
-  --color-border-strong: #303947;
+  --color-canvas: var(--v-canvas);
+  --color-header: var(--v-header);
+  --color-surface: var(--v-surface);
+  --color-surface-raised: var(--v-surface-raised);
+  --color-surface-hover: var(--v-surface-hover);
+  --color-border-hairline: var(--v-border);
+  --color-border-subtle: var(--v-border-subtle);
+  --color-border-strong: var(--v-border-strong);
 
-  --color-ink: #e6edf3;
-  --color-ink-muted: #9ba6b2;
-  --color-ink-dim: #6e7a88;
+  --color-ink: var(--v-ink);
+  --color-ink-strong: var(--v-ink-strong);
+  --color-ink-muted: var(--v-ink-muted);
+  --color-ink-dim: var(--v-ink-dim);
 
-  --color-terminal-green: #3fb950;
-  --color-terminal-amber: #d29922;
-  --color-terminal-red: #f85149;
-  --color-terminal-blue: #58a6ff;
+  --color-terminal-green: var(--v-accent);
+  --color-terminal-green-hover: var(--v-accent-hover);
+  --color-accent-ink: var(--v-accent-ink);
+  --color-terminal-amber: var(--v-amber);
+  --color-terminal-red: var(--v-red);
+  --color-danger-hover: var(--v-red-hover);
+  --color-terminal-blue: var(--v-blue);
 }
 
 @layer base {
@@ -25,27 +138,26 @@
   body,
   #root {
     height: 100%;
-    background-color: var(--color-canvas);
-    color: var(--color-ink);
+    background-color: var(--v-canvas);
+    color: var(--v-ink);
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
 
-  /* Subtle dark scrollbars matching the Linux console surface */
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
   ::-webkit-scrollbar-track {
-    background: #0b0e11;
+    background: var(--v-canvas);
   }
   ::-webkit-scrollbar-thumb {
-    background: #232a35;
+    background: var(--v-border);
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #303947;
+    background: var(--v-border-strong);
   }
 }
 

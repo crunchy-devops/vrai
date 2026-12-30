@@ -17,14 +17,14 @@ interface ConsoleViewProps {
 }
 
 const TONE_CLASS: Record<ConsoleLineTone, string> = {
-  plain: 'text-[#e6edf3]',
-  prompt: 'text-[#e6edf3]',
-  green: 'text-[#3fb950]',
-  amber: 'text-[#d29922]',
-  red: 'text-[#f85149]',
-  blue: 'text-[#58a6ff]',
-  muted: 'text-[#9ba6b2]',
-  bold: 'text-[#f0f6fc] font-semibold',
+  plain: 'text-ink',
+  prompt: 'text-ink',
+  green: 'text-terminal-green',
+  amber: 'text-terminal-amber',
+  red: 'text-terminal-red',
+  blue: 'text-terminal-blue',
+  muted: 'text-ink-muted',
+  bold: 'text-ink-strong font-semibold',
 };
 
 const QUICK_COMMANDS = [
@@ -109,7 +109,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 }) => {
   const [input, setInput] = useState('');
   const [history, setHistory] = useState<string[]>([]);
-  const [historyIdx, setHistoryIdx] = useState<number>(-1);
+  const [historyIdx, setHistoryIdx] = useState(-1);
   const [copied, setCopied] = useState(false);
   const [editingFile, setEditingFile] = useState<WorkingFile | null>(null);
   const [draftText, setDraftText] = useState('');
@@ -118,9 +118,8 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    const el = scrollRef.current;
-    if (el) {
-      el.scrollTop = el.scrollHeight;
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
     }
   }, [lines]);
 
@@ -131,10 +130,9 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   const workingFiles = Object.values(repo.workingFiles).sort((a, b) => a.path.localeCompare(b.path));
 
   const submit = () => {
-    const cmd = input;
-    if (cmd.trim()) {
-      setHistory((prev) => [cmd, ...prev.slice(0, 49)]);
-    }
+    const cmd = input.trim();
+    if (!cmd) return;
+    setHistory((prev) => [cmd, ...prev.slice(0, 49)]);
     setHistoryIdx(-1);
     setInput('');
     onRunCommand(cmd);
@@ -231,27 +229,27 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
       {/* Primary Linux Console Testing Screen */}
       <section
         aria-label="Linux console testing screen"
-        className="flex flex-col min-h-[520px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-[#232a35] bg-[#0b0e11]"
+        className="flex flex-col min-h-[520px] lg:min-h-0 border-b lg:border-b-0 lg:border-r border-border-hairline bg-canvas"
       >
         {/* Terminal chrome row */}
-        <div className="flex items-center justify-between gap-4 px-4 py-2.5 bg-[#11151b] border-b border-[#232a35] shrink-0">
-          <div className="flex items-center gap-2 min-w-0 text-xs font-mono text-[#9ba6b2]">
-            <Terminal className="w-3.5 h-3.5 text-[#3fb950] shrink-0" aria-hidden="true" />
+        <div className="flex items-center justify-between gap-4 px-4 py-2.5 bg-surface border-b border-border-hairline shrink-0">
+          <div className="flex items-center gap-2 min-w-0 text-xs font-mono text-ink-muted">
+            <Terminal className="w-3.5 h-3.5 text-terminal-green shrink-0" aria-hidden="true" />
             <span className="truncate">bash — dev@linux:~/{repo.repoName}</span>
           </div>
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
               onClick={handleCopyOutput}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-[#9ba6b2] hover:text-[#e6edf3] hover:bg-[#161b22] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-muted hover:text-ink hover:bg-surface-raised rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              {copied ? <Check className="w-3.5 h-3.5 text-[#3fb950]" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? <Check className="w-3.5 h-3.5 text-terminal-green" /> : <Copy className="w-3.5 h-3.5" />}
               <span>{copied ? 'Copied' : 'Copy'}</span>
             </button>
             <button
               type="button"
               onClick={onClearConsole}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-[#9ba6b2] hover:text-[#e6edf3] hover:bg-[#161b22] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-muted hover:text-ink hover:bg-surface-raised rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span>Clear</span>
@@ -259,7 +257,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
             <button
               type="button"
               onClick={onResetRepo}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-[#9ba6b2] hover:text-[#f85149] hover:bg-[#161b22] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs text-ink-muted hover:text-terminal-red hover:bg-surface-raised rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reset</span>
@@ -285,13 +283,13 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
         </div>
 
         {/* Live shell input bar */}
-        <div className="border-t border-[#232a35] bg-[#0e1217] shrink-0">
+        <div className="border-t border-border-hairline bg-header shrink-0">
           <div className="flex items-center gap-2 px-4 py-3 font-mono text-[13px]">
             <label htmlFor="vrai-shell-input" className="shrink-0 select-none">
-              <span className="text-[#3fb950]">dev@linux</span>
-              <span className="text-[#e6edf3]">:</span>
-              <span className="text-[#58a6ff]">~/{repo.repoName}</span>
-              <span className="text-[#e6edf3]">$</span>
+              <span className="text-terminal-green">dev@linux</span>
+              <span className="text-ink">:</span>
+              <span className="text-terminal-blue">~/{repo.repoName}</span>
+              <span className="text-ink">$</span>
             </label>
             <input
               id="vrai-shell-input"
@@ -305,20 +303,20 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
               placeholder="vrai status  (Tab to complete, ↑/↓ history)"
-              className="flex-1 min-w-0 bg-transparent text-[#f0f6fc] placeholder:text-[#6e7a88] focus:outline-none font-mono text-[13px]"
+              className="flex-1 min-w-0 bg-transparent text-ink-strong placeholder:text-ink-dim focus:outline-none font-mono text-[13px]"
             />
             <button
               type="button"
               onClick={submit}
-              className="px-3 py-1.5 text-xs font-sans font-medium bg-[#1f2933] hover:bg-[#2a3644] text-[#e6edf3] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="px-3 py-1.5 text-xs font-sans font-medium bg-surface-raised hover:bg-surface-hover text-ink border border-border-hairline rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               Run
             </button>
           </div>
 
           {/* Quick command triggers */}
-          <div className="flex items-center gap-2 px-4 py-2 border-t border-[#1b222c] overflow-x-auto">
-            <span className="text-[11px] text-[#6e7a88] shrink-0 mr-1">Quick run</span>
+          <div className="flex items-center gap-2 px-4 py-2 border-t border-border-subtle overflow-x-auto">
+            <span className="text-[11px] text-ink-dim shrink-0 mr-1">Quick run</span>
             {QUICK_COMMANDS.map((cmd) => (
               <button
                 key={cmd}
@@ -328,7 +326,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   onRunCommand(cmd);
                   inputRef.current?.focus();
                 }}
-                className="px-2.5 py-1 text-xs font-mono text-[#9ba6b2] hover:text-[#3fb950] hover:bg-[#161b22] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="px-2.5 py-1 text-xs font-mono text-ink-muted hover:text-terminal-green hover:bg-surface-raised rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {cmd}
               </button>
@@ -338,59 +336,59 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
       </section>
 
       {/* Right Companion Panel: Repo Summary, Guided Tests, Working Tree Files */}
-      <aside className="flex flex-col bg-[#11151b] overflow-y-auto">
+      <aside className="flex flex-col bg-surface overflow-y-auto">
         {/* Live Repository Metrics (unboxed, tabular) */}
-        <div className="p-4 border-b border-[#232a35]">
-          <h2 className="text-xs font-semibold text-[#9ba6b2] mb-3">Repository State</h2>
+        <div className="p-4 border-b border-border-hairline">
+          <h2 className="text-xs font-semibold text-ink-muted mb-3">Repository State</h2>
           <dl className="grid grid-cols-2 gap-x-4 gap-y-3 font-mono tabular-nums">
             <div>
-              <dt className="text-[11px] font-sans text-[#6e7a88]">Working Copy @</dt>
-              <dd className="text-sm text-[#58a6ff] mt-0.5">{head ? head.changeId.slice(0, 8) : '—'}</dd>
+              <dt className="text-[11px] font-sans text-ink-dim">Working Copy @</dt>
+              <dd className="text-sm text-terminal-blue mt-0.5">{head ? head.changeId.slice(0, 8) : '—'}</dd>
             </div>
             <div>
-              <dt className="text-[11px] font-sans text-[#6e7a88]">Commits</dt>
-              <dd className="text-sm text-[#e6edf3] mt-0.5">{commitsList.length}</dd>
+              <dt className="text-[11px] font-sans text-ink-dim">Commits</dt>
+              <dd className="text-sm text-ink mt-0.5">{commitsList.length}</dd>
             </div>
             <div>
-              <dt className="text-[11px] font-sans text-[#6e7a88]">BLAKE3 Chunks</dt>
-              <dd className="text-sm text-[#e6edf3] mt-0.5">{Object.keys(repo.chunks).length}</dd>
+              <dt className="text-[11px] font-sans text-ink-dim">BLAKE3 Chunks</dt>
+              <dd className="text-sm text-ink mt-0.5">{Object.keys(repo.chunks).length}</dd>
             </div>
             <div>
-              <dt className="text-[11px] font-sans text-[#6e7a88]">Valid Signatures</dt>
-              <dd className={`text-sm mt-0.5 ${verifiedCount === commitsList.length ? 'text-[#3fb950]' : 'text-[#f85149]'}`}>
+              <dt className="text-[11px] font-sans text-ink-dim">Valid Signatures</dt>
+              <dd className={`text-sm mt-0.5 ${verifiedCount === commitsList.length ? 'text-terminal-green' : 'text-terminal-red'}`}>
                 {verifiedCount} / {commitsList.length}
               </dd>
             </div>
           </dl>
           {unresolvedConflicts > 0 && (
-            <div className="mt-3 pt-3 border-t border-[#232a35] flex items-center justify-between gap-2 text-xs">
-              <span className="text-[#f85149] font-medium">
+            <div className="mt-3 pt-3 border-t border-border-hairline flex items-center justify-between gap-2 text-xs">
+              <span className="text-terminal-red font-medium">
                 {unresolvedConflicts} unresolved conflict
               </span>
               <button
                 type="button"
                 onClick={() => onRunCommand('vrai resolve src/auth.rs combined')}
-                className="text-[#3fb950] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-terminal-green hover:underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Resolve now
               </button>
             </div>
           )}
           {repo.lastChunkDiff && (
-            <div className="mt-3 pt-3 border-t border-[#232a35] text-xs text-[#9ba6b2] flex items-center justify-between gap-2 tabular-nums">
+            <div className="mt-3 pt-3 border-t border-border-hairline text-xs text-ink-muted flex items-center justify-between gap-2 tabular-nums">
               <span className="truncate">Last dedup ({repo.lastChunkDiff.path})</span>
-              <span className="font-mono text-[#3fb950] shrink-0">{repo.lastChunkDiff.dedupPercent}%</span>
+              <span className="font-mono text-terminal-green shrink-0">{repo.lastChunkDiff.dedupPercent}%</span>
             </div>
           )}
         </div>
 
         {/* Guided MVP Test Suite */}
-        <div className="p-4 border-b border-[#232a35]">
-          <h2 className="text-xs font-semibold text-[#9ba6b2] mb-2">Interactive Test Suite</h2>
-          <p className="text-xs text-[#6e7a88] leading-relaxed mb-3">
+        <div className="p-4 border-b border-border-hairline">
+          <h2 className="text-xs font-semibold text-ink-muted mb-2">Interactive Test Suite</h2>
+          <p className="text-xs text-ink-dim leading-relaxed mb-3">
             Stream real CLI sequences directly into the Linux console to verify each MVP invariant.
           </p>
-          <div className="divide-y divide-[#1d242e]">
+          <div className="divide-y divide-border-subtle">
             {TEST_SCENARIOS.map((sc) => {
               const isRunning = runningScenario === sc.id;
               return (
@@ -402,14 +400,14 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                   className="w-full py-2.5 text-left group disabled:opacity-50 cursor-pointer disabled:cursor-wait flex items-start justify-between gap-3"
                 >
                   <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#e6edf3] group-hover:text-[#3fb950] transition-colors">
+                    <div className="text-xs font-semibold text-ink group-hover:text-terminal-green transition-colors">
                       {sc.title}
                     </div>
-                    <div className="text-[11px] text-[#9ba6b2] mt-0.5 leading-snug">{sc.detail}</div>
+                    <div className="text-[11px] text-ink-muted mt-0.5 leading-snug">{sc.detail}</div>
                   </div>
-                  <span className="mt-0.5 text-[#6e7a88] group-hover:text-[#3fb950] shrink-0">
+                  <span className="mt-0.5 text-ink-dim group-hover:text-terminal-green shrink-0">
                     {isRunning ? (
-                      <span className="text-[11px] font-mono text-[#d29922]">Run</span>
+                      <span className="text-[11px] font-mono text-terminal-amber">Run</span>
                     ) : (
                       <Play className="w-3.5 h-3.5" aria-hidden="true" />
                     )}
@@ -422,30 +420,30 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
 
         {/* Working Copy Files */}
         <div className="p-4 flex-1">
-          <h2 className="text-xs font-semibold text-[#9ba6b2] mb-2">Working Copy Files</h2>
-          <p className="text-[11px] text-[#6e7a88] mb-2.5">
+          <h2 className="text-xs font-semibold text-ink-muted mb-2">Working Copy Files</h2>
+          <p className="text-[11px] text-ink-dim mb-2.5">
             Click a source file to edit and trigger an automatic lock-free snapshot.
           </p>
           {workingFiles.length === 0 ? (
-            <div className="py-4 text-xs text-[#6e7a88] leading-relaxed">
+            <div className="py-4 text-xs text-ink-dim leading-relaxed">
               Empty repository — create your first file in the console with{' '}
-              <span className="font-mono text-[#9ba6b2]">echo &quot;hello&quot; &gt; README.md</span> or{' '}
-              <span className="font-mono text-[#9ba6b2]">vrai ingest model.bin</span>.
+              <span className="font-mono text-ink-muted">echo &quot;hello&quot; &gt; README.md</span> or{' '}
+              <span className="font-mono text-ink-muted">vrai ingest model.bin</span>.
             </div>
           ) : (
-            <ul className="divide-y divide-[#1d242e]">
+            <ul className="divide-y divide-border-subtle">
               {workingFiles.map((f) => (
                 <li key={f.path}>
                   <button
                     type="button"
                     onClick={() => openEditor(f)}
-                    className="w-full py-2 flex items-center justify-between gap-2 text-left hover:text-[#3fb950] transition-colors cursor-pointer group"
+                    className="w-full py-2 flex items-center justify-between gap-2 text-left hover:text-terminal-green transition-colors cursor-pointer group"
                   >
-                    <span className="inline-flex items-center gap-2 min-w-0 font-mono text-xs text-[#e6edf3] group-hover:text-[#3fb950]">
-                      <FileCode2 className="w-3.5 h-3.5 text-[#6e7a88] shrink-0" aria-hidden="true" />
+                    <span className="inline-flex items-center gap-2 min-w-0 font-mono text-xs text-ink group-hover:text-terminal-green">
+                      <FileCode2 className="w-3.5 h-3.5 text-ink-dim shrink-0" aria-hidden="true" />
                       <span className="truncate">{f.path}</span>
                     </span>
-                    <span className="font-mono text-[11px] text-[#6e7a88] tabular-nums shrink-0">
+                    <span className="font-mono text-[11px] text-ink-dim tabular-nums shrink-0">
                       {formatBytes(f.size)}
                     </span>
                   </button>
@@ -462,19 +460,20 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={`Edit ${editingFile.path}`}
-          className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'var(--v-scrim)' }}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
         >
-          <div className="w-full max-w-2xl bg-[#11151b] border border-[#303947] rounded-md overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-[#232a35]">
+          <div className="w-full max-w-2xl bg-surface border border-border-strong rounded-md overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border-hairline">
               <div className="min-w-0">
-                <h3 className="text-sm font-mono font-semibold text-[#e6edf3] truncate">{editingFile.path}</h3>
-                <p className="text-[11px] text-[#9ba6b2]">Saving automatically hashes via FastCDC + BLAKE3 and snapshots @</p>
+                <h3 className="text-sm font-mono font-semibold text-ink truncate">{editingFile.path}</h3>
+                <p className="text-[11px] text-ink-muted">Saving automatically hashes via FastCDC + BLAKE3 and snapshots @</p>
               </div>
               <button
                 type="button"
                 onClick={() => setEditingFile(null)}
                 aria-label="Close editor"
-                className="p-1.5 text-[#9ba6b2] hover:text-[#e6edf3] cursor-pointer"
+                className="p-1.5 text-ink-muted hover:text-ink cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -483,20 +482,20 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
               value={draftText}
               onChange={(e) => setDraftText(e.target.value)}
               spellCheck={false}
-              className="flex-1 min-h-[280px] p-4 bg-[#0b0e11] text-[#e6edf3] font-mono text-[13px] leading-relaxed focus:outline-none resize-none"
+              className="flex-1 min-h-[280px] p-4 bg-canvas text-ink font-mono text-[13px] leading-relaxed focus:outline-none resize-none"
             />
-            <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-[#232a35]">
+            <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-border-hairline">
               <button
                 type="button"
                 onClick={() => setEditingFile(null)}
-                className="px-3.5 py-1.5 text-xs text-[#9ba6b2] hover:text-[#e6edf3] cursor-pointer"
+                className="px-3.5 py-1.5 text-xs text-ink-muted hover:text-ink cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={saveEditor}
-                className="px-4 py-1.5 text-xs font-medium bg-[#3fb950] text-[#0b0e11] hover:bg-[#4ec85f] rounded transition-colors cursor-pointer"
+                className="px-4 py-1.5 text-xs font-medium bg-terminal-green text-accent-ink hover:bg-terminal-green-hover rounded transition-colors cursor-pointer"
               >
                 Save & Snapshot
               </button>

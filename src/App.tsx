@@ -10,6 +10,16 @@ import { RustCrateView } from './components/RustCrateView';
 import { downloadRustCrateZip } from './rustCrate/files';
 
 type ActiveTab = 'console' | 'dag' | 'chunks' | 'crate';
+export type ThemeMode = 'dark' | 'light' | 'yellowish' | 'white';
+
+const THEME_STORAGE_KEY = 'vrai_theme_mode_v1';
+
+const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; swatchClass: string }> = [
+  { id: 'dark', label: 'Dark', swatchClass: 'bg-[#0b0e11] border-[#4b5563]' },
+  { id: 'light', label: 'Light', swatchClass: 'bg-[#f3f5f8] border-[#94a3b8]' },
+  { id: 'yellowish', label: 'Yellowish', swatchClass: 'bg-[#fdf6dc] border-[#bfa65e]' },
+  { id: 'white', label: 'White', swatchClass: 'bg-[#ffffff] border-[#a1a1aa]' },
+];
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'console', label: 'Console' },
@@ -18,8 +28,21 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'crate', label: 'Rust Crate' },
 ];
 
+function loadInitialTheme(): ThemeMode {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark' || saved === 'light' || saved === 'yellowish' || saved === 'white') {
+      return saved;
+    }
+  } catch {
+    // Fallback to dark theme
+  }
+  return 'dark';
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('console');
+  const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const initialRepoRef = useRef<VraiRepoState | null>(null);
   if (initialRepoRef.current === null) {
     initialRepoRef.current = loadRepo();
@@ -30,6 +53,15 @@ export default function App() {
   );
   const [runningScenario, setRunningScenario] = useState<string | null>(null);
   const repoRef = useRef<VraiRepoState>(repo);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [theme]);
 
   useEffect(() => {
     repoRef.current = repo;
@@ -72,15 +104,17 @@ export default function App() {
     }
   };
 
+  const activeNavLabel = NAV_ITEMS.find((item) => item.id === activeTab)?.label ?? 'Console';
+
   return (
-    <div className="min-h-screen h-screen flex flex-col bg-[#0b0e11] text-[#e6edf3] overflow-hidden">
+    <div className="min-h-screen h-screen flex flex-col bg-canvas text-ink overflow-hidden transition-colors duration-150">
       {/* Strict 3-Zone Top Bar */}
-      <header className="h-14 px-5 flex items-center justify-between gap-8 bg-[#0e1217] border-b border-[#232a35] shrink-0">
+      <header className="h-14 px-5 flex items-center justify-between gap-8 bg-header border-b border-border-hairline shrink-0">
         {/* Zone 1: Single-line brand wordmark */}
         <button
           type="button"
           onClick={() => setActiveTab('console')}
-          className="text-lg font-bold tracking-tight text-[#f0f6fc] whitespace-nowrap shrink-0 cursor-pointer"
+          className="text-lg font-bold tracking-tight text-ink-strong whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terminal-green rounded"
         >
           Vrai
         </button>
@@ -94,10 +128,10 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`py-4 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`py-4 text-sm font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terminal-green ${
                   active
-                    ? 'border-[#3fb950] text-[#f0f6fc]'
-                    : 'border-transparent text-[#9ba6b2] hover:text-[#e6edf3]'
+                    ? 'border-terminal-green text-ink-strong'
+                    : 'border-transparent text-ink-muted hover:text-ink'
                 }`}
               >
                 {item.label}
@@ -111,13 +145,55 @@ export default function App() {
           <button
             type="button"
             onClick={downloadRustCrateZip}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#3fb950] text-[#0b0e11] hover:bg-[#4ec85f] rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-terminal-green text-accent-ink hover:bg-terminal-green-hover rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terminal-green"
           >
             <Download className="w-3.5 h-3.5" aria-hidden="true" />
             <span>Download Crate</span>
           </button>
         </div>
       </header>
+
+      {/* Workspace Sub-Toolbar: Context + 4-Mode Appearance Switcher (visible on every screen) */}
+      <div className="px-5 py-2 bg-surface border-b border-border-hairline flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div className="flex items-center gap-2 text-xs text-ink-muted min-w-0">
+          <span className="font-medium text-ink">{activeNavLabel}</span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono truncate">{repo.repoName}</span>
+        </div>
+
+        <div className="flex items-center gap-2.5 shrink-0">
+          <span className="text-xs text-ink-dim hidden sm:inline">Theme</span>
+          <div
+            role="radiogroup"
+            aria-label="Appearance mode"
+            className="inline-flex items-center gap-1 p-0.5 bg-surface-raised border border-border-hairline rounded-md"
+          >
+            {THEME_OPTIONS.map((opt) => {
+              const selected = theme === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setTheme(opt.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-terminal-green ${
+                    selected
+                      ? 'bg-canvas text-ink-strong border border-border-strong'
+                      : 'border border-transparent text-ink-muted hover:text-ink'
+                  }`}
+                >
+                  <span
+                    className={`w-2.5 h-2.5 rounded-[2px] border shrink-0 ${opt.swatchClass}`}
+                    aria-hidden="true"
+                  />
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
 
       {/* Main Viewport */}
       <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
