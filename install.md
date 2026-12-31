@@ -158,9 +158,18 @@ This verifies:
 - Blocking `verified` on a failing SonarQube gate before human review
 - Blocking `main` until PO-validated Pinerung UML review and final `human` attestation are attached
 
-## 7. Updating or Uninstalling
+## 7. Quick Rebuild After `git pull`, Updating, or Uninstalling
 
-To upgrade after modifying or re-downloading the crate, re-run `cargo build --release --bin vrai` and overwrite `~/.local/bin/vrai` (or `/usr/local/bin/vrai`).
+Use the bundled Ubuntu rebuild script to pull, rebuild incrementally (keeping `target/` warm), and atomically replace `~/.local/bin/vrai`:
+
+```bash
+chmod +x scripts/rebuild-vrai.sh
+./scripts/rebuild-vrai.sh          # git pull + incremental release build + install
+./scripts/rebuild-vrai.sh --fast   # git pull + fast incremental debug build
+./scripts/rebuild-vrai.sh --test   # git pull + cargo test --workspace + release build
+```
+
+It also auto-enables `sccache` and `clang` + `mold` if installed on the VM. Override the target directory with `--install-dir /usr/local/bin` (or `INSTALL_DIR=/usr/local/bin`).
 
 To uninstall:
 
