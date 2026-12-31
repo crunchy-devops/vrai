@@ -169,7 +169,7 @@ chmod +x scripts/rebuild-vrai.sh
 ./scripts/rebuild-vrai.sh --test   # git pull + cargo test --workspace + release build
 ```
 
-It also auto-enables `sccache` and `clang` + `mold` if installed on the VM. Override the target directory with `--install-dir /usr/local/bin` (or `INSTALL_DIR=/usr/local/bin`).
+It works both inside an extracted `vrai-rust-mvp` folder and directly inside the web-app git repo (where there is no root `Cargo.toml`): in the web-app repo it auto-syncs `src/rustCrate/files.ts` into `~/.cache/vrai-rust-mvp` (only writing changed files so `target/` stays warm), or you can pass `--crate-dir /path/to/vrai-rust-mvp`. It also auto-enables `sccache` and `clang` + `mold` if installed on the VM. Override the target directory with `--install-dir /usr/local/bin` (or `INSTALL_DIR=/usr/local/bin`).
 
 To uninstall:
 
