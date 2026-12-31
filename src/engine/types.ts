@@ -88,7 +88,7 @@ export interface FileManifest {
   manifestHash: string;
   path: string;
   totalSize: number;
-  mode: 'text' | 'binary';
+  mode: 'text' | 'binary' | 'dir';
   /** Original file content hash (BLAKE3 over full bytes) */
   contentHash: string;
   chunks: ChunkRef[];
@@ -174,7 +174,7 @@ export interface AuditEntry {
 
 export interface WorkingFile {
   path: string;
-  mode: 'text' | 'binary';
+  mode: 'text' | 'binary' | 'dir';
   content: string; // UTF-8 text or base64 payload when binary
   size: number;
   updatedAt: string;

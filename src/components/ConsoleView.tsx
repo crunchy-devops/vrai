@@ -179,6 +179,10 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   };
 
   const openEditor = (file: WorkingFile) => {
+    if (file.mode === 'dir') {
+      onRunCommand(`vrai ignore-check ${file.path}`);
+      return;
+    }
     if (file.mode !== 'text') {
       onRunCommand(`vrai chunks ${file.path}`);
       return;

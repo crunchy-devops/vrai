@@ -142,7 +142,7 @@ export const VRAI_SUBCOMMANDS = [
   'stats',
 ];
 
-export const LINUX_COMMANDS = ['ls', 'pwd', 'cat', 'echo', 'touch', 'rm', 'b3sum', 'uname', 'whoami', 'date', 'clear', 'help'];
+export const LINUX_COMMANDS = ['ls', 'pwd', 'cat', 'echo', 'touch', 'mkdir', 'rm', 'b3sum', 'uname', 'whoami', 'date', 'clear', 'help'];
 
 export function autocompleteInput(raw: string, state: VraiRepoState): string {
   const trimmed = raw.trimStart();
@@ -386,11 +386,11 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
     }
     if (showLong) {
       for (const e of entries) {
-        const perm = e.mode === 'binary' ? '-rwxr-xr-x' : '-rw-r--r--';
+        const perm = e.mode === 'dir' ? 'drwxr-xr-x' : e.mode === 'binary' ? '-rwxr-xr-x' : '-rw-r--r--';
         lines.push(
           makeLine(
             { text: `${perm}  dev dev  ${String(e.size).padStart(7)}  `, tone: 'muted' },
-            { text: e.path, tone: e.mode === 'binary' ? 'green' : 'plain' }
+            { text: e.path, tone: e.mode === 'dir' ? 'blue' : e.mode === 'binary' ? 'green' : 'plain' }
           )
         );
       }
@@ -464,6 +464,38 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
     };
   }
 
+  if (cmd === 'mkdir') {
+    const rawTarget = args.find((a) => !a.startsWith('-'))?.replace(/^\.\//, '');
+    if (!rawTarget) {
+      return { nextState: currentState, lines: [promptLine, textLine('mkdir: missing operand', 'red')] };
+    }
+    const dirPath = rawTarget.endsWith('/') ? rawTarget : `${rawTarget}/`;
+    const draft = JSON.parse(JSON.stringify(currentState)) as VraiRepoState;
+    draft.workingFiles[dirPath] = {
+      path: dirPath,
+      mode: 'dir',
+      content: '',
+      size: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    const snap = snapshotWorkingCopy(draft, { reason: `mkdir ${dirPath}`, actor: 'human:dev' });
+    if (snap.blockedPaths.length > 0) {
+      const b = snap.blockedPaths[0];
+      return { nextState: snap.state, lines: [promptLine, textLine(`[SECURITY BLOCK] ${b.path}: ${b.reason}`, 'red')] };
+    }
+    if (snap.ignoredPaths.length > 0) {
+      const ig = snap.ignoredPaths[0];
+      return { nextState: snap.state, lines: [promptLine, textLine(`[IGNORED] ${ig.path}: ${ig.reason}`, 'amber')] };
+    }
+    return {
+      nextState: snap.state,
+      lines: [
+        promptLine,
+        textLine(`created empty directory ${dirPath} (tracked in DAG tree, 0 chunks stored @ ${shortHash(snap.commit.id, 10)})`, 'blue'),
+      ],
+    };
+  }
+
   if (cmd === 'rm') {
     const path = args[0]?.replace(/^\.\//, '');
     if (!path || !currentState.workingFiles[path]) {
@@ -511,7 +543,7 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         textLine('  vrai checkout <ref>               Move @ to any commit or bookmark (never detached HEAD)'),
         textLine(''),
         textLine('FastCDC Chunk Storage & Large Binaries:', 'blue'),
-        textLine('  vrai ingest <path> [--size KB]    Ingest file via FastCDC + BLAKE3 + zstd into sharded CAS'),
+        textLine('  vrai ingest [.|path] [--size KB]  Ingest whole tree (incl. empty files & empty dirs) or single file'),
         textLine('  vrai mutate <path>                Patch 18 bytes inside binary & measure chunk reuse'),
         textLine('  vrai chunks <path>                List FastCDC chunk boundaries, shards, and sizes'),
         textLine('  vrai stats                        Show raw vs deduplicated vs compressed store sizes'),
@@ -542,7 +574,7 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         textLine('  vrai fsck                         Full Merkle audit across chunks, manifests, and DAG'),
         textLine(''),
         textLine('Linux Shell Helpers:', 'blue'),
-        textLine('  ls [-la]  cat <file>  echo "txt" > <file>  touch <file>  rm <file>  b3sum <file>  clear'),
+        textLine('  ls [-la]  cat <file>  echo "txt" > <file>  touch <file>  mkdir <dir>  rm <file>  b3sum <file>  clear'),
       ],
     };
   }
@@ -844,11 +876,76 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
     }
 
     case 'ingest': {
-      const targetPath = rest.find((a) => !a.startsWith('-'))?.replace(/^\.\//, '') ?? 'bin/model.bin';
+      const rawArg = rest.find((a) => !a.startsWith('-'));
+      const targetPath = rawArg ? rawArg.replace(/^\.\//, '') : '.';
       const kbStr = getFlag(rest, ['--size', '-s']);
-      const sizeBytes = kbStr ? Math.min(512, Math.max(16, parseInt(kbStr, 10) || 128)) * 1024 : 128 * 1024;
+
+      // Recursive whole-tree ingestion: files + empty files + empty directories
+      if (targetPath === '.' || targetPath === './' || targetPath === '') {
+        const snap = snapshotWorkingCopy(currentState, { reason: 'ingest .', actor: 'human:dev' });
+        const entries = Object.values(snap.commit.tree)
+          .map((mh) => snap.state.manifests[mh])
+          .filter(Boolean);
+        const dirEntries = entries.filter((m) => m.mode === 'dir');
+        const fileEntries = entries.filter((m) => m.mode !== 'dir');
+        const emptyFiles = fileEntries.filter((m) => m.totalSize === 0).length;
+        const emptyDirs = dirEntries.filter(
+          (d) => !entries.some((other) => other.path !== d.path && other.path.startsWith(d.path))
+        ).length;
+        return {
+          nextState: snap.state,
+          lines: [
+            promptLine,
+            makeLine(
+              { text: 'Ingested directory tree ', tone: 'green' },
+              { text: '.', tone: 'bold' },
+              { text: ` into DAG snapshot @ ${shortHash(snap.commit.id, 10)}`, tone: 'plain' }
+            ),
+            textLine(
+              `  files: ${fileEntries.length} (${emptyFiles} empty) · dirs: ${dirEntries.length} (${emptyDirs} empty)`,
+              'plain'
+            ),
+            textLine(
+              `  ignored (.vrignore): ${snap.ignoredPaths.length} · blocked (secrets): ${snap.blockedPaths.length}`,
+              snap.blockedPaths.length > 0 ? 'red' : 'muted'
+            ),
+            textLine(`  tree BLAKE3: ${snap.commit.treeHash}`, 'blue'),
+          ],
+        };
+      }
+
       const draft = JSON.parse(JSON.stringify(currentState)) as VraiRepoState;
       const existing = draft.workingFiles[targetPath];
+
+      // Explicit empty directory path (trailing '/') or existing dir entry
+      if (targetPath.endsWith('/') || existing?.mode === 'dir') {
+        const dirPath = targetPath.endsWith('/') ? targetPath : `${targetPath}/`;
+        draft.workingFiles[dirPath] = {
+          path: dirPath,
+          mode: 'dir',
+          content: '',
+          size: 0,
+          updatedAt: new Date().toISOString(),
+        };
+        const snap = snapshotWorkingCopy(draft, { reason: `ingest ${dirPath}`, actor: 'human:dev' });
+        if (snap.blockedPaths.length > 0) {
+          const b = snap.blockedPaths[0];
+          return { nextState: snap.state, lines: [promptLine, textLine(`[SECURITY BLOCK] ${b.path}: ${b.reason}`, 'red')] };
+        }
+        if (snap.ignoredPaths.length > 0) {
+          const ig = snap.ignoredPaths[0];
+          return { nextState: snap.state, lines: [promptLine, textLine(`[IGNORED] ${ig.path}: ${ig.reason}`, 'amber')] };
+        }
+        return {
+          nextState: snap.state,
+          lines: [
+            promptLine,
+            textLine(`Ingested directory ${dirPath} (0 chunks stored · tracked in DAG @ ${shortHash(snap.commit.id, 10)})`, 'blue'),
+          ],
+        };
+      }
+
+      const sizeBytes = kbStr ? Math.min(512, Math.max(16, parseInt(kbStr, 10) || 128)) * 1024 : 128 * 1024;
       let bytes: Uint8Array;
       let created = false;
       if (existing) {

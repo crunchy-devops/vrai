@@ -101,10 +101,14 @@ vrai status
 ## 5. Basic Linux Workflow
 
 ```bash
-# Ingest a source file or large binary via FastCDC + zstd + BLAKE3
-vrai ingest ./model.bin
+# Ingest the whole working tree (nested files, empty files, and empty directories; no workspace needed)
+vrai ingest .
 
-# Create a signed commit with Zero Trust provenance
+# Or ingest a single file or directory
+vrai ingest ./model.bin
+vrai ingest ./empty-dir/
+
+# Snapshot the working tree and create a signed commit with Zero Trust provenance
 vrai commit -m "feat: add initial model" --agent human:dev --verify passed
 
 # Inspect the DAG and signature status

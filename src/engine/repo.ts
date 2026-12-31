@@ -347,21 +347,51 @@ function makeAudit(
 }
 
 function workingFileToBytes(file: WorkingFile): Uint8Array {
+  if (file.mode === 'dir') return new Uint8Array(0);
   return file.mode === 'binary' ? base64ToBytes(file.content) : textToBytes(file.content);
 }
 
 /**
- * Ingests bytes into the sharded BLAKE3 CAS using FastCDC variable-size chunking.
+ * Ingests bytes (or an empty directory marker) into the sharded BLAKE3 CAS using FastCDC.
  * Returns the FileManifest plus accurate deduplication stats against previously stored chunks.
  */
 export function ingestBytes(
   state: VraiRepoState,
   path: string,
   bytes: Uint8Array,
-  mode: 'text' | 'binary',
+  mode: 'text' | 'binary' | 'dir',
   timestamp = nowIso(),
   priorManifest?: FileManifest
 ): { manifest: FileManifest; stats: ChunkDiffStats } {
+  if (mode === 'dir') {
+    const dirPath = path.endsWith('/') ? path : `${path}/`;
+    const refs: FileManifest['chunks'] = [];
+    const manifestHash = computeManifestHash(dirPath, 'dir', refs);
+    const manifest: FileManifest = {
+      manifestHash,
+      path: dirPath,
+      totalSize: 0,
+      mode: 'dir',
+      contentHash: blake3Hex(`dir:${dirPath}`),
+      chunks: refs,
+      createdAt: timestamp,
+    };
+    state.manifests[manifestHash] = manifest;
+    return {
+      manifest,
+      stats: {
+        path: dirPath,
+        totalChunks: 0,
+        reusedChunks: 0,
+        newChunks: 0,
+        totalBytes: 0,
+        reusedBytes: 0,
+        newBytes: 0,
+        dedupPercent: 0,
+      },
+    };
+  }
+
   const slices = fastCdcSlice(bytes);
   const contentHash = blake3Hex(bytes);
   const priorChunkHashes = new Set<string>(priorManifest ? priorManifest.chunks.map((c) => c.hash) : []);
@@ -894,6 +924,16 @@ export function syncWorkingFilesFromCommit(state: VraiRepoState, commit: DagComm
   for (const [path, mHash] of Object.entries(commit.tree)) {
     const manifest = state.manifests[mHash];
     if (!manifest) continue;
+    if (manifest.mode === 'dir') {
+      next[path] = {
+        path,
+        mode: 'dir',
+        content: '',
+        size: 0,
+        updatedAt: commit.createdAt,
+      };
+      continue;
+    }
     const bytes = readFileFromCommit(state, commit, path);
     if (!bytes) continue;
     next[path] = {
@@ -964,6 +1004,18 @@ export function snapshotWorkingCopy(
     const priorManifest = priorHash ? state.manifests[priorHash] : undefined;
     const bytes = workingFileToBytes(file);
     const fullHash = blake3Hex(bytes);
+
+    if (file.mode === 'dir') {
+      const dirPath = path.endsWith('/') ? path : `${path}/`;
+      if (priorManifest && priorManifest.mode === 'dir') {
+        nextTree[dirPath] = priorManifest.manifestHash;
+      } else {
+        const { manifest } = ingestBytes(state, dirPath, new Uint8Array(0), 'dir', ts, priorManifest);
+        nextTree[dirPath] = manifest.manifestHash;
+        changedPaths.push(dirPath);
+      }
+      continue;
+    }
 
     if (priorManifest && priorManifest.contentHash === fullHash) {
       nextTree[path] = priorManifest.manifestHash;

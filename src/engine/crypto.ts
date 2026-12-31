@@ -188,7 +188,7 @@ export function estimateZstdCompressedSize(bytes: Uint8Array): number {
 }
 
 /** Computes canonical BLAKE3 hash for a file manifest */
-export function computeManifestHash(path: string, mode: 'text' | 'binary', chunks: ChunkRef[]): string {
+export function computeManifestHash(path: string, mode: 'text' | 'binary' | 'dir', chunks: ChunkRef[]): string {
   const payload = JSON.stringify({
     v: 1,
     path,

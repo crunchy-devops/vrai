@@ -202,6 +202,14 @@ This creates:
 - \`.vrai/objects/\` — sharded BLAKE3 chunk store (\`<2-hex>/<hash>.zst\`)
 - \`.vrai/signing.key\` — local Ed25519 private signing key for commit provenance
 
+Ingest the whole working tree (nested files, empty files, and empty directories) and commit it (no workspace required):
+
+\`\`\`bash
+vrai ingest .
+vrai commit -m "feat: initial snapshot" --agent human:dev --verify passed
+vrai status
+\`\`\`
+
 ## 5. Run Pinerung SonarQube Docker Stack
 
 The exported workspace includes \`docker-compose.sonarqube.yml\`, \`sonar-project.properties\`, and \`policy.toml\` pinned to Pinerung's container versions:
@@ -283,9 +291,33 @@ use std::path::{Path, PathBuf};
 use blake3_cas::LocalCasStore;
 use dag::{DagCommit, FileManifest};
 use fastcdc_chunker::slice_fastcdc;
+use ignore::{evaluate_ingestion, IngestionDecision};
 use provenance::{ProvenanceEnvelope, SigningIdentity, VerificationStatus};
 use redb_store::RedbStore;
 use storage::{AuditEntry, AuditLog, DagStore, ObjectStore};
+
+const DEFAULT_VRIGNORE: &[&str] = &[
+    "target/",
+    "node_modules/",
+    "__pycache__/",
+    ".scannerwork/",
+    "*.log",
+    "*.tmp",
+    "*.o",
+    ".DS_Store",
+];
+
+/// Summary returned by recursive working-tree or directory ingestion.
+#[derive(Debug, Clone, Default)]
+pub struct IngestSummary {
+    pub files_ingested: usize,
+    pub empty_files: usize,
+    pub dirs_recorded: usize,
+    pub empty_dirs: usize,
+    pub ignored: Vec<String>,
+    pub blocked: Vec<String>,
+    pub tree: BTreeMap<String, String>,
+}
 
 /// Solo-developer monolith repository wiring LocalCasStore + RedbStore.
 pub struct VraiRepository {
@@ -338,9 +370,35 @@ impl VraiRepository {
         Ok(repo)
     }
 
-    /// Ingests a file using FastCDC rolling chunking + zstd compression + BLAKE3 CAS.
+    fn load_vrignore_rules(&self) -> Vec<String> {
+        let path = self.root.join(".vrignore");
+        if let Ok(text) = fs::read_to_string(path) {
+            text.lines()
+                .map(|l| l.trim().to_string())
+                .filter(|l| !l.is_empty() && !l.starts_with('#'))
+                .collect()
+        } else {
+            DEFAULT_VRIGNORE.iter().map(|s| s.to_string()).collect()
+        }
+    }
+
+    fn normalize_rel(rel_path: &str) -> String {
+        let mut s = rel_path.replace('\\\\', "/");
+        while let Some(stripped) = s.strip_prefix("./") {
+            s = stripped.to_string();
+        }
+        s = s.trim_start_matches('/').trim_end_matches('/').to_string();
+        if s == "." {
+            String::new()
+        } else {
+            s
+        }
+    }
+
+    /// Ingests a single file (including 0-byte empty files) using FastCDC + zstd + BLAKE3 CAS.
     pub fn ingest_file(&self, rel_path: &str) -> Result<FileManifest> {
-        let abs = self.root.join(rel_path);
+        let norm = Self::normalize_rel(rel_path);
+        let abs = self.root.join(&norm);
         let bytes = fs::read(&abs).with_context(|| format!("reading {}", abs.display()))?;
         let chunks = slice_fastcdc(&bytes);
         let mut refs = Vec::with_capacity(chunks.len());
@@ -355,15 +413,176 @@ impl VraiRepository {
         }
 
         let content_hash = blake3::hash(&bytes).to_hex().to_string();
-        let manifest = FileManifest::new(rel_path.to_string(), bytes.len(), content_hash, refs);
+        let manifest = FileManifest::new(norm.clone(), bytes.len(), content_hash, refs);
         self.db.put_manifest(&manifest)?;
         self.db.append_audit(&AuditEntry::new(
             "ingest",
             "human:dev",
             None,
-            &format!("ingested {} ({} chunks)", rel_path, manifest.chunks.len()),
+            &format!("ingested {} ({} chunks)", norm, manifest.chunks.len()),
         ))?;
         Ok(manifest)
+    }
+
+    /// Records a directory (including empty directories) as a zero-chunk manifest entry.
+    pub fn record_dir(&self, rel_path: &str) -> Result<FileManifest> {
+        let norm = Self::normalize_rel(rel_path);
+        let manifest = FileManifest::new_dir(norm);
+        self.db.put_manifest(&manifest)?;
+        Ok(manifest)
+    }
+
+    /// Recursively ingests files, empty files, and directories (including empty dirs)
+    /// while enforcing .vrignore, hard secret denylist, and inline secret scanning.
+    pub fn ingest_path(&self, rel_path: &str) -> Result<IngestSummary> {
+        let norm = Self::normalize_rel(rel_path);
+        let rules = self.load_vrignore_rules();
+        let rule_refs: Vec<&str> = rules.iter().map(|s| s.as_str()).collect();
+        let mut summary = IngestSummary::default();
+
+        let target = if norm.is_empty() {
+            self.root.clone()
+        } else {
+            self.root.join(&norm)
+        };
+        anyhow::ensure!(target.exists(), "path does not exist: {}", rel_path);
+
+        if target.is_file() {
+            self.ingest_file_checked(&norm, &target, &rule_refs, &mut summary)?;
+        } else if target.is_dir() {
+            if !norm.is_empty() {
+                match evaluate_ingestion(&norm, None, &rule_refs) {
+                    IngestionDecision::Allow => {
+                        let manifest = self.record_dir(&norm)?;
+                        summary.tree.insert(manifest.path.clone(), manifest.manifest_hash);
+                        summary.dirs_recorded += 1;
+                        let is_empty = self.walk_dir(&target, &norm, &rule_refs, &mut summary)?;
+                        if is_empty {
+                            summary.empty_dirs += 1;
+                        }
+                    }
+                    IngestionDecision::IgnoredByVrignore(_) => {
+                        summary.ignored.push(format!("{}/", norm));
+                    }
+                    IngestionDecision::BlockedSecretPath(_)
+                    | IngestionDecision::BlockedSecretContent(_) => {
+                        summary.blocked.push(format!("{}/", norm));
+                    }
+                }
+            } else {
+                let _ = self.walk_dir(&target, "", &rule_refs, &mut summary)?;
+            }
+        }
+
+        self.db.append_audit(&AuditEntry::new(
+            "ingest",
+            "human:dev",
+            None,
+            &format!(
+                "ingest {}: {} files ({} empty), {} dirs ({} empty), {} ignored, {} blocked",
+                if norm.is_empty() { "." } else { &norm },
+                summary.files_ingested,
+                summary.empty_files,
+                summary.dirs_recorded,
+                summary.empty_dirs,
+                summary.ignored.len(),
+                summary.blocked.len()
+            ),
+        ))?;
+
+        Ok(summary)
+    }
+
+    /// Snapshots the entire working tree into a Merkle tree map ready for commit_signed.
+    pub fn snapshot_working_tree(&self) -> Result<(BTreeMap<String, String>, IngestSummary)> {
+        let summary = self.ingest_path(".")?;
+        Ok((summary.tree.clone(), summary))
+    }
+
+    fn ingest_file_checked(
+        &self,
+        rel_path: &str,
+        abs_path: &Path,
+        rules: &[&str],
+        summary: &mut IngestSummary,
+    ) -> Result<()> {
+        let bytes = fs::read(abs_path).with_context(|| format!("reading {}", abs_path.display()))?;
+        let text_opt = std::str::from_utf8(&bytes).ok();
+        match evaluate_ingestion(rel_path, text_opt, rules) {
+            IngestionDecision::Allow => {
+                let manifest = self.ingest_file(rel_path)?;
+                if manifest.total_size == 0 {
+                    summary.empty_files += 1;
+                }
+                summary.files_ingested += 1;
+                summary.tree.insert(manifest.path, manifest.manifest_hash);
+            }
+            IngestionDecision::IgnoredByVrignore(_) => {
+                summary.ignored.push(rel_path.to_string());
+            }
+            IngestionDecision::BlockedSecretPath(_)
+            | IngestionDecision::BlockedSecretContent(_) => {
+                summary.blocked.push(rel_path.to_string());
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns true if the directory contains no entries other than .vrai.
+    fn walk_dir(
+        &self,
+        dir_abs: &Path,
+        rel_prefix: &str,
+        rules: &[&str],
+        summary: &mut IngestSummary,
+    ) -> Result<bool> {
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(dir_abs).with_context(|| format!("reading dir {}", dir_abs.display()))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".vrai" {
+                continue;
+            }
+            entries.push((name, entry.path()));
+        }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+        if entries.is_empty() {
+            return Ok(true);
+        }
+
+        for (name, path) in entries {
+            let rel = if rel_prefix.is_empty() {
+                name
+            } else {
+                format!("{}/{}", rel_prefix, name)
+            };
+
+            if path.is_dir() {
+                match evaluate_ingestion(&rel, None, rules) {
+                    IngestionDecision::Allow => {
+                        let manifest = self.record_dir(&rel)?;
+                        summary.tree.insert(manifest.path, manifest.manifest_hash);
+                        summary.dirs_recorded += 1;
+                        let child_empty = self.walk_dir(&path, &rel, rules, summary)?;
+                        if child_empty {
+                            summary.empty_dirs += 1;
+                        }
+                    }
+                    IngestionDecision::IgnoredByVrignore(_) => {
+                        summary.ignored.push(format!("{}/", rel));
+                    }
+                    IngestionDecision::BlockedSecretPath(_)
+                    | IngestionDecision::BlockedSecretContent(_) => {
+                        summary.blocked.push(format!("{}/", rel));
+                    }
+                }
+            } else if path.is_file() {
+                self.ingest_file_checked(&rel, &path, rules, summary)?;
+            }
+        }
+
+        Ok(false)
     }
 
     /// Commits the provided tree with mandatory Ed25519-signed Zero Trust provenance.
@@ -670,13 +889,34 @@ pub struct FileManifest {
     pub total_size: usize,
     pub content_hash: String,
     pub chunks: Vec<ChunkRef>,
+    #[serde(default)]
+    pub is_dir: bool,
 }
 
 impl FileManifest {
     pub fn new(path: String, total_size: usize, content_hash: String, chunks: Vec<ChunkRef>) -> Self {
         let serialized = serde_json::to_vec(&(&path, &chunks)).unwrap_or_default();
         let manifest_hash = blake3::hash(&serialized).to_hex().to_string();
-        Self { manifest_hash, path, total_size, content_hash, chunks }
+        Self { manifest_hash, path, total_size, content_hash, chunks, is_dir: false }
+    }
+
+    pub fn new_dir(path: String) -> Self {
+        let dir_path = if path.ends_with('/') {
+            path
+        } else {
+            format!("{}/", path)
+        };
+        let serialized = serde_json::to_vec(&("dir", &dir_path)).unwrap_or_default();
+        let manifest_hash = blake3::hash(&serialized).to_hex().to_string();
+        let content_hash = blake3::hash(format!("dir:{}", dir_path).as_bytes()).to_hex().to_string();
+        Self {
+            manifest_hash,
+            path: dir_path,
+            total_size: 0,
+            content_hash,
+            chunks: Vec::new(),
+            is_dir: true,
+        }
     }
 }
 
@@ -1235,7 +1475,6 @@ vcs-core = { path = "../vcs-core" }
     summary: 'Snappy Git/Jujutsu-compatible Linux CLI entrypoint using clap v4 derive.',
     content: `use anyhow::Result;
 use clap::{Parser, Subcommand};
-use std::collections::BTreeMap;
 use vcs_core::provenance::{verify_envelope, VerificationStatus};
 use vcs_core::storage::{AuditLog, DagStore, ObjectStore};
 use vcs_core::VraiRepository;
@@ -1251,11 +1490,14 @@ struct Cli {
 enum Commands {
     /// Initialize a local .vrai repository (redb + sharded BLAKE3 CAS)
     Init,
-    /// Show HEAD commit, DAG count, and stored chunk count
+    /// Show HEAD commit, tracked files/dirs, DAG count, and stored chunk count
     Status,
-    /// Ingest a file using FastCDC variable chunking + zstd compression
-    Ingest { path: String },
-    /// Create a signed commit with Zero Trust provenance
+    /// Ingest a file, directory, or entire working tree (default ".") including empty files/dirs
+    Ingest {
+        #[arg(default_value = ".")]
+        path: String,
+    },
+    /// Snapshot the working tree and create a signed commit with Zero Trust provenance
     Commit {
         #[arg(short, long)]
         message: String,
@@ -1288,21 +1530,38 @@ fn main() -> Result<()> {
         }
         Commands::Status => {
             let head = repo.db.head_commit()?.unwrap_or_default();
-            let commits = repo.db.list_commits()?.len();
+            let commits = repo.db.list_commits()?;
             let chunks = repo.cas.list_chunks()?.len();
+            let (files, dirs) = commits
+                .iter()
+                .find(|c| c.id == head)
+                .map(|c| {
+                    let d = c.tree.keys().filter(|k| k.ends_with('/')).count();
+                    let f = c.tree.len().saturating_sub(d);
+                    (f, d)
+                })
+                .unwrap_or((0, 0));
             println!("HEAD:   {}", &head[..12.min(head.len())]);
-            println!("DAG:    {} commits", commits);
+            println!("TREE:   {} files, {} dirs tracked", files, dirs);
+            println!("DAG:    {} commits", commits.len());
             println!("CAS:    {} unique BLAKE3 chunks", chunks);
         }
         Commands::Ingest { path } => {
-            let manifest = repo.ingest_file(&path)?;
+            let summary = repo.ingest_path(&path)?;
             println!(
-                "Ingested {} -> {} bytes, {} FastCDC chunks (manifest {})",
-                manifest.path,
-                manifest.total_size,
-                manifest.chunks.len(),
-                &manifest.manifest_hash[..12]
+                "Ingested {} -> {} files ({} empty), {} dirs ({} empty)",
+                path,
+                summary.files_ingested,
+                summary.empty_files,
+                summary.dirs_recorded,
+                summary.empty_dirs
             );
+            if !summary.ignored.is_empty() {
+                println!("  ignored (.vrignore): {}", summary.ignored.join(", "));
+            }
+            if !summary.blocked.is_empty() {
+                println!("  BLOCKED (secrets):   {}", summary.blocked.join(", "));
+            }
         }
         Commands::Commit { message, agent, verify } => {
             let status = match verify.as_str() {
@@ -1310,8 +1569,20 @@ fn main() -> Result<()> {
                 "failed" => VerificationStatus::Failed,
                 _ => VerificationStatus::Unverified,
             };
-            let commit = repo.commit_signed(&message, &agent, &message, status, BTreeMap::new())?;
-            println!("Committed {} [{}]", &commit.id[..12], verify.to_uppercase());
+            let (tree, summary) = repo.snapshot_working_tree()?;
+            let commit = repo.commit_signed(&message, &agent, &message, status, tree)?;
+            println!(
+                "Committed {} [{}] — {} files ({} empty), {} dirs ({} empty)",
+                &commit.id[..12],
+                verify.to_uppercase(),
+                summary.files_ingested,
+                summary.empty_files,
+                summary.dirs_recorded,
+                summary.empty_dirs
+            );
+            if !summary.blocked.is_empty() {
+                println!("  BLOCKED (secrets): {}", summary.blocked.join(", "));
+            }
         }
         Commands::Log { graph } => {
             for c in repo.db.list_commits()? {
@@ -1660,6 +1931,78 @@ fn vrignore_secrets_and_skills_governance() {
     assert!(is_protected_governance_path(".vrignore"));
     assert!(is_protected_governance_path("policy.toml"));
     assert!(!is_protected_governance_path("training/weights.bin"));
+}
+`,
+  },
+  {
+    path: 'crates/vcs-core/tests/ingest_tree.rs',
+    language: 'rust',
+    summary: 'Integration test verifying recursive ingestion of nested files, empty files, empty directories, .vrignore filtering, secret blocking, and full commit snapshots.',
+    content: `use std::fs;
+use std::path::PathBuf;
+use vcs_core::provenance::VerificationStatus;
+use vcs_core::storage::DagStore;
+use vcs_core::VraiRepository;
+
+fn temp_repo_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vrai-{}-{}", label, std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp repo dir");
+    dir
+}
+
+#[test]
+fn recursive_ingest_captures_nested_files_empty_files_and_empty_dirs() {
+    let dir = temp_repo_dir("ingest-tree");
+    fs::write(dir.join(".vrignore"), "target/\\n*.log\\n").unwrap();
+    fs::create_dir_all(dir.join("src")).unwrap();
+    fs::create_dir_all(dir.join("empty-dir")).unwrap();
+    fs::create_dir_all(dir.join("nested/deep-empty")).unwrap();
+    fs::create_dir_all(dir.join("target")).unwrap();
+
+    fs::write(dir.join("src/main.rs"), "fn main() {}\\n").unwrap();
+    fs::write(dir.join("empty.txt"), "").unwrap();
+    fs::write(dir.join("target/build.bin"), "ignored").unwrap();
+    fs::write(dir.join("debug.log"), "ignored").unwrap();
+    fs::write(dir.join(".env"), "DB_PASS=secret").unwrap();
+    fs::write(dir.join("leak.txt"), "token=squ_1234567890").unwrap();
+
+    let repo = VraiRepository::init(&dir).expect("init repo");
+    let summary = repo.ingest_path(".").expect("ingest working tree");
+
+    assert!(summary.tree.contains_key("src/main.rs"), "nested file missing");
+    assert!(summary.tree.contains_key("empty.txt"), "empty file missing");
+    assert!(summary.tree.contains_key("empty-dir/"), "empty dir missing");
+    assert!(summary.tree.contains_key("nested/"), "parent dir missing");
+    assert!(summary.tree.contains_key("nested/deep-empty/"), "nested empty dir missing");
+
+    assert!(summary.empty_files >= 1, "expected at least one empty file counted");
+    assert!(summary.empty_dirs >= 2, "expected empty-dir/ and nested/deep-empty/ counted");
+
+    assert!(!summary.tree.contains_key("target/"), "target/ should be ignored");
+    assert!(!summary.tree.contains_key("debug.log"), "debug.log should be ignored");
+    assert!(!summary.tree.contains_key(".env"), ".env must be blocked");
+    assert!(!summary.tree.contains_key("leak.txt"), "inline squ_ secret must be blocked");
+
+    assert_eq!(summary.ignored.len(), 2, "expected 2 ignored entries");
+    assert_eq!(summary.blocked.len(), 2, "expected 2 blocked secret entries");
+
+    // Verify commit stores the full tree snapshot (not an empty BTreeMap)
+    let (tree, _) = repo.snapshot_working_tree().expect("snapshot tree");
+    let commit = repo
+        .commit_signed("init tree", "human:dev", "init", VerificationStatus::Passed, tree)
+        .expect("commit snapshot");
+    let stored = repo.db.get_commit(&commit.id).unwrap().expect("read commit");
+    assert!(stored.tree.contains_key("empty-dir/"));
+    assert!(stored.tree.contains_key("empty.txt"));
+    assert!(stored.tree.contains_key("src/main.rs"));
+
+    // Directory manifest holds zero chunks
+    let dir_manifest = repo.db.get_manifest(stored.tree.get("empty-dir/").unwrap()).unwrap().unwrap();
+    assert!(dir_manifest.is_dir);
+    assert!(dir_manifest.chunks.is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
 }
 `,
   },
