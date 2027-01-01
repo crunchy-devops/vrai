@@ -19,6 +19,8 @@ import {
   promoteChannel,
   readFileFromCommit,
   resolveConflict,
+  restorePaths,
+  revertCommit,
   runBranchlessTrainingDemo,
   runFsck,
   runIgnoreTrainingDemo,
@@ -111,6 +113,9 @@ export const VRAI_SUBCOMMANDS = [
   'snapshot',
   'commit',
   'describe',
+  'amend',
+  'restore',
+  'revert',
   'new',
   'checkout',
   'bookmark',
@@ -536,9 +541,13 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         textLine('  vrai status                       Show working copy @, tree hash, conflicts, and CAS summary'),
         textLine('  vrai log [--graph] [--limit N]    Render commit DAG with provenance verification tags'),
         textLine('  vrai show [ref]                   Inspect commit tree, BLAKE3 hashes, and signed provenance'),
-        textLine('  vrai diff [path]                  Diff working copy against parent commit'),
+        textLine('  vrai diff [path] [--rev REF]      Diff working copy vs parent (or diff commit REF)'),
+        textLine('  vrai restore [path] [--rev REF]   Reverse edits by restoring file(s) from REF (default @^)'),
+        textLine('  vrai revert [ref]                 Reverse a committed change with a signed revert commit'),
         textLine('  vrai snapshot                     Manually trigger anonymous working-copy snapshot'),
         textLine('  vrai commit -m "msg" [--agent ID] [--verify passed|failed|unverified]'),
+        textLine('  vrai describe -m "new msg"        Change the commit message on @ (re-signs provenance)'),
+        textLine('  vrai amend [-m "msg"]             Amend @ with working-tree edits (keeps change_id)'),
         textLine('  vrai new [ref]                    Create a fresh lock-free working copy @ on top of ref'),
         textLine('  vrai checkout <ref>               Move @ to any commit or bookmark (never detached HEAD)'),
         textLine(''),
@@ -700,8 +709,12 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
     }
 
     case 'commit':
-    case 'describe': {
-      const msg = getFlag(rest, ['-m', '--message']) ?? (rest[0] && !rest[0].startsWith('-') ? rest.join(' ') : undefined);
+    case 'describe':
+    case 'amend': {
+      const head = currentState.commits[currentState.headCommitId];
+      const msgFlag = getFlag(rest, ['-m', '--message']);
+      const positionalMsg = rest.filter((t) => !t.startsWith('-')).join(' ');
+      const msg = msgFlag ?? (positionalMsg || (sub === 'amend' ? head.message : undefined));
       if (!msg) {
         return {
           nextState: currentState,
@@ -722,19 +735,62 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         verification,
         bookmark,
       });
+      const verb = sub === 'describe' ? 'Updated message on' : sub === 'amend' ? 'Amended' : 'Committed';
       return {
         nextState: res.state,
         lines: [
           promptLine,
           makeLine(
-            { text: `Committed `, tone: 'plain' },
+            { text: `${verb} `, tone: 'plain' },
             { text: shortHash(res.commit.id, 12), tone: 'blue' },
             { text: `  ${verificationTag(res.commit.provenance.verification)}  `, tone: verificationTone(res.commit.provenance.verification) },
             { text: res.commit.message, tone: 'bold' }
           ),
+          textLine(`  change_id:   ${res.commit.changeId.slice(0, 8)}`, 'muted'),
           textLine(`  agent:       ${res.commit.provenance.agentId}`, 'muted'),
           textLine(`  prompt hash: ${res.commit.provenance.promptHash}`, 'muted'),
           textLine(`  signature:   ${res.commit.provenance.signature.slice(0, 32)}… (BLAKE3-Keyed)`, 'muted'),
+        ],
+      };
+    }
+
+    case 'restore': {
+      const rev = getFlag(rest, ['--rev', '-r']) ?? '@^';
+      const targetPaths: string[] = [];
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === '--rev' || rest[i] === '-r') {
+          i++;
+          continue;
+        }
+        if (!rest[i].startsWith('-')) targetPaths.push(rest[i]);
+      }
+      const res = restorePaths(currentState, targetPaths, rev);
+      if (res.error || !res.target) {
+        return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'restore failed', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          promptLine,
+          textLine(`Restored ${res.restored.length} path(s) from ${rev} (${shortHash(res.target.id, 10)}):`, 'green'),
+          ...res.restored.slice(0, 20).map((p) => textLine(`  ${p}`, 'muted')),
+        ],
+      };
+    }
+
+    case 'revert': {
+      const rev = rest.find((t) => !t.startsWith('-')) ?? '@';
+      const agentId = getFlag(rest, ['--agent', '-a']) ?? 'human:dev';
+      const res = revertCommit(currentState, rev, agentId);
+      if (res.error || !res.commit) {
+        return { nextState: currentState, lines: [promptLine, textLine(res.error ?? 'revert failed', 'red')] };
+      }
+      return {
+        nextState: res.state,
+        lines: [
+          promptLine,
+          textLine(`Reverted ${rev} -> new commit ${shortHash(res.commit.id, 12)}`, 'green'),
+          textLine(`  ${res.commit.message}`, 'muted'),
         ],
       };
     }
@@ -830,13 +886,27 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
     }
 
     case 'diff': {
-      const head = currentState.commits[currentState.headCommitId];
+      const revFlag = getFlag(rest, ['--rev', '-r']);
+      const head = revFlag ? findCommit(currentState, revFlag) : currentState.commits[currentState.headCommitId];
+      if (!head) {
+        return { nextState: currentState, lines: [promptLine, textLine(`revision not found: ${revFlag}`, 'red')] };
+      }
       const parentId = head.parents[0];
       const parent = parentId ? currentState.commits[parentId] : undefined;
       if (!parent) {
         return { nextState: currentState, lines: [promptLine, textLine('root commit has no parent to diff against', 'muted')] };
       }
-      const targetPath = rest[0]?.replace(/^\.\//, '');
+      let targetPath: string | undefined;
+      for (let i = 0; i < rest.length; i++) {
+        if (rest[i] === '--rev' || rest[i] === '-r') {
+          i++;
+          continue;
+        }
+        if (!rest[i].startsWith('-')) {
+          targetPath = rest[i].replace(/^\.\//, '');
+          break;
+        }
+      }
       const paths = targetPath
         ? [targetPath]
         : Array.from(new Set([...Object.keys(parent.tree), ...Object.keys(head.tree)])).sort();

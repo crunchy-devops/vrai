@@ -1182,15 +1182,127 @@ export function checkoutCommit(prevState: VraiRepoState, targetIdOrPrefix: strin
 }
 
 export function findCommit(state: VraiRepoState, ref: string): DagCommit | undefined {
-  if (ref === '@') return state.commits[state.headCommitId];
-  if (state.bookmarks[ref]) return state.commits[state.bookmarks[ref]];
-  if (state.workspaces?.[ref]) return state.commits[state.workspaces[ref]];
-  if (state.workspaces?.[`ws:${ref}`]) return state.commits[state.workspaces[`ws:${ref}`]];
-  if (state.commits[ref]) return state.commits[ref];
+  const trimmed = ref.trim();
+  if (!trimmed || trimmed === '@' || trimmed.toUpperCase() === 'HEAD') {
+    return state.commits[state.headCommitId];
+  }
+  if (trimmed === '@^' || trimmed === 'HEAD^' || trimmed === 'HEAD~1' || trimmed === '@~1') {
+    const head = state.commits[state.headCommitId];
+    const pid = head?.parents[0];
+    return pid ? state.commits[pid] : undefined;
+  }
+  if (state.bookmarks[trimmed]) return state.commits[state.bookmarks[trimmed]];
+  if (state.workspaces?.[trimmed]) return state.commits[state.workspaces[trimmed]];
+  if (state.workspaces?.[`ws:${trimmed}`]) return state.commits[state.workspaces[`ws:${trimmed}`]];
+  if (state.commits[trimmed]) return state.commits[trimmed];
   const matches = Object.values(state.commits).filter(
-    (c) => c.id.startsWith(ref) || c.changeId.startsWith(ref) || c.label === ref
+    (c) => c.id.startsWith(trimmed) || c.changeId.startsWith(trimmed) || c.label === trimmed
   );
   return matches.length === 1 ? matches[0] : undefined;
+}
+
+/** Restores working file(s) or the whole working tree back to a commit (default @ or parent @^) */
+export function restorePaths(
+  prevState: VraiRepoState,
+  paths: string[],
+  rev = '@'
+): { state: VraiRepoState; restored: string[]; target?: DagCommit; error?: string } {
+  const state = cloneState(prevState);
+  const target = findCommit(state, rev);
+  if (!target) {
+    return { state: prevState, restored: [], error: `revision not found: ${rev}` };
+  }
+
+  const normalized = paths.map((p) => p.replace(/^\.\//, '').replace(/^\/+/, ''));
+  const restoreAll = normalized.length === 0 || normalized.some((p) => p === '' || p === '.');
+  const restored: string[] = [];
+
+  if (restoreAll) {
+    syncWorkingFilesFromCommit(state, target);
+    restored.push(...Object.keys(target.tree).sort());
+  } else {
+    for (const p of normalized) {
+      const dirKey = p.endsWith('/') ? p : `${p}/`;
+      const manifestHash = target.tree[p] ?? target.tree[dirKey];
+      const matchedKey = target.tree[p] ? p : target.tree[dirKey] ? dirKey : undefined;
+      if (!manifestHash || !matchedKey) {
+        return { state: prevState, restored: [], error: `path '${p}' is not tracked in revision '${rev}'` };
+      }
+      const m = state.manifests[manifestHash];
+      if (!m) {
+        return { state: prevState, restored: [], error: `manifest missing for '${matchedKey}'` };
+      }
+      if (m.mode === 'dir') {
+        state.workingFiles[matchedKey] = {
+          path: matchedKey,
+          mode: 'dir',
+          content: '',
+          size: 0,
+          updatedAt: nowIso(),
+        };
+      } else {
+        const bytes = readFileFromCommit(state, target, matchedKey) ?? new Uint8Array(0);
+        state.workingFiles[matchedKey] = {
+          path: matchedKey,
+          mode: m.mode,
+          content: m.mode === 'binary' ? bytesToBase64(bytes) : new TextDecoder().decode(bytes),
+          size: bytes.length,
+          updatedAt: nowIso(),
+        };
+      }
+      restored.push(matchedKey);
+    }
+  }
+
+  const snap = snapshotWorkingCopy(state, { reason: `restore from ${shortHash(target.id)}`, actor: 'human:dev' });
+  snap.state.auditLog.unshift(
+    makeAudit(
+      'checkout',
+      'human:dev',
+      `Restored ${restored.length} path(s) from ${shortHash(target.id)}`,
+      'ok',
+      snap.commit.id
+    )
+  );
+  return { state: snap.state, restored, target };
+}
+
+/** Reverts a commit (default @) by restoring its parent tree and creating a signed revert commit */
+export function revertCommit(
+  prevState: VraiRepoState,
+  rev = '@',
+  agentId = 'human:dev'
+): { state: VraiRepoState; commit?: DagCommit; error?: string } {
+  const state = cloneState(prevState);
+  const target = findCommit(state, rev);
+  if (!target) {
+    return { state: prevState, error: `revision not found: ${rev}` };
+  }
+  const parentId = target.parents[0];
+  if (!parentId || !state.commits[parentId]) {
+    return { state: prevState, error: 'cannot revert root commit (no parent)' };
+  }
+  const parent = state.commits[parentId];
+  const signed = createAndStoreCommit(state, {
+    parents: [state.headCommitId],
+    tree: { ...parent.tree },
+    author: agentId,
+    message: `revert: ${target.message}`,
+    anonymous: false,
+    conflicts: [],
+    agentId,
+    promptHash: blake3Hex(`revert:${target.id}`).slice(0, 16),
+    toolTrace: ['vrai.revert'],
+    verification: 'passed',
+    compilerOutput: `reverted ${shortHash(target.id)} back to ${shortHash(parent.id)}`,
+    timestamp: nowIso(),
+  });
+  state.headCommitId = signed.id;
+  syncWorkingFilesFromCommit(state, signed);
+  state.auditLog.unshift(
+    makeAudit('commit', agentId, `Reverted ${shortHash(target.id)} -> ${shortHash(signed.id)}`, 'ok', signed.id)
+  );
+  return { state, commit: signed };
 }
 
 /** Simulates two concurrent agents modifying src/auth.rs and merges into a first-class conflict object */

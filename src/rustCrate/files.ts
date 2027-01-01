@@ -210,6 +210,19 @@ vrai commit -m "feat: initial snapshot" --agent human:dev --verify passed
 vrai status
 \`\`\`
 
+Everyday edit, diff, undo, validate, and reword commands:
+
+\`\`\`bash
+vrai status                                # see M/A/D working-tree edits vs HEAD
+vrai diff [path]                           # quick line diff vs HEAD (--rev <id> for a commit)
+vrai restore <path>                        # reverse uncommitted edit back to HEAD (or --rev @^)
+vrai revert @                              # reverse the last commit with a signed revert commit
+vrai amend -m "updated msg"                # fold edits into HEAD (keeps change_id)
+vrai describe -m "better commit message"   # change HEAD's commit message & re-sign
+vrai verify @                              # verify Ed25519 signature, tree hash & CAS chunks
+vrai attest human @ --status passed -s "PO approved"
+\`\`\`
+
 ## 5. Run Pinerung SonarQube Docker Stack
 
 The exported workspace includes \`docker-compose.sonarqube.yml\`, \`sonar-project.properties\`, and \`policy.toml\` pinned to Pinerung's container versions:
@@ -295,7 +308,7 @@ pub mod redb_store;
 pub mod storage;
 
 use anyhow::{Context, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -303,7 +316,10 @@ use blake3_cas::LocalCasStore;
 use dag::{DagCommit, FileManifest};
 use fastcdc_chunker::slice_fastcdc;
 use ignore::{evaluate_ingestion, IngestionDecision};
-use provenance::{ProvenanceEnvelope, SigningIdentity, VerificationStatus};
+use provenance::{
+    verify_attestation, verify_envelope, AttestationKind, ProvenanceEnvelope, SigningIdentity,
+    VerificationStatus,
+};
 use redb_store::RedbStore;
 use storage::{AuditEntry, AuditLog, DagStore, ObjectStore};
 
@@ -328,6 +344,63 @@ pub struct IngestSummary {
     pub ignored: Vec<String>,
     pub blocked: Vec<String>,
     pub tree: BTreeMap<String, String>,
+}
+
+/// Read-only working tree status compared against HEAD.
+#[derive(Debug, Clone, Default)]
+pub struct WorkingStatus {
+    pub modified: Vec<String>,
+    pub added: Vec<String>,
+    pub deleted: Vec<String>,
+    pub ignored: Vec<String>,
+    pub blocked: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffKind {
+    Added,
+    Modified,
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffLine {
+    Context(String),
+    Remove(String),
+    Add(String),
+    HunkSep,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileDiff {
+    pub path: String,
+    pub kind: DiffKind,
+    pub is_binary: bool,
+    pub is_dir: bool,
+    pub lines: Vec<DiffLine>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CommitVerification {
+    pub commit_id: String,
+    pub change_id: String,
+    pub signature_valid: bool,
+    pub tree_hash_valid: bool,
+    pub manifests_ok: bool,
+    pub chunks_ok: bool,
+    pub attestations_valid: usize,
+    pub attestations_invalid: usize,
+    pub errors: Vec<String>,
+}
+
+impl CommitVerification {
+    pub fn is_valid(&self) -> bool {
+        self.signature_valid
+            && self.tree_hash_valid
+            && self.manifests_ok
+            && self.chunks_ok
+            && self.attestations_invalid == 0
+    }
 }
 
 /// Solo-developer monolith repository wiring LocalCasStore + RedbStore.
@@ -649,6 +722,737 @@ impl VraiRepository {
         ))?;
         Ok(commit)
     }
+
+    /// Resolves "@", "HEAD", "@^"/"HEAD~1", or a commit id / change_id prefix.
+    pub fn resolve_commit(&self, rev: &str) -> Result<DagCommit> {
+        let trimmed = rev.trim();
+        let head_id = self.db.head_commit()?.context("repository has no HEAD")?;
+        if trimmed.is_empty() || trimmed == "@" || trimmed.eq_ignore_ascii_case("HEAD") {
+            return self
+                .db
+                .get_commit(&head_id)?
+                .with_context(|| format!("HEAD commit missing: {}", head_id));
+        }
+        if trimmed == "@^" || trimmed == "HEAD^" || trimmed == "HEAD~1" || trimmed == "@~1" {
+            let head = self.resolve_commit("@")?;
+            let parent_id = head
+                .parents
+                .first()
+                .context("HEAD is the root commit and has no parent")?;
+            return self
+                .db
+                .get_commit(parent_id)?
+                .with_context(|| format!("parent commit missing: {}", parent_id));
+        }
+        let commits = self.db.list_commits()?;
+        if let Some(c) = commits.iter().find(|c| c.id == trimmed || c.change_id == trimmed) {
+            return Ok(c.clone());
+        }
+        let mut matches: Vec<DagCommit> = commits
+            .into_iter()
+            .filter(|c| c.id.starts_with(trimmed) || c.change_id.starts_with(trimmed))
+            .collect();
+        if matches.len() == 1 {
+            return Ok(matches.remove(0));
+        }
+        if matches.len() > 1 {
+            // Prefer HEAD if among matches, otherwise report ambiguity
+            if let Some(head_match) = matches.iter().find(|c| c.id == head_id) {
+                return Ok(head_match.clone());
+            }
+            anyhow::bail!("ambiguous revision prefix '{}': {} matches", trimmed, matches.len());
+        }
+        anyhow::bail!("revision not found: {}", trimmed)
+    }
+
+    /// Walks commit history starting at HEAD (newest first).
+    pub fn history_from_head(&self, limit: usize) -> Result<Vec<DagCommit>> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut cursor = self.db.head_commit()?;
+        while let Some(id) = cursor {
+            if out.len() >= limit || !seen.insert(id.clone()) {
+                break;
+            }
+            let Some(commit) = self.db.get_commit(&id)? else {
+                break;
+            };
+            cursor = commit.parents.first().cloned();
+            out.push(commit);
+        }
+        Ok(out)
+    }
+
+    /// Reconstructs raw file bytes for a tracked path from a commit's manifest and CAS chunks.
+    pub fn read_file_from_commit(&self, commit: &DagCommit, rel_path: &str) -> Result<Option<Vec<u8>>> {
+        let norm = Self::normalize_rel(rel_path);
+        let Some(manifest_hash) = commit.tree.get(&norm) else {
+            return Ok(None);
+        };
+        let manifest = self
+            .db
+            .get_manifest(manifest_hash)?
+            .with_context(|| format!("missing manifest {} for {}", manifest_hash, norm))?;
+        if manifest.is_dir {
+            return Ok(None);
+        }
+        let mut out = Vec::with_capacity(manifest.total_size);
+        for chunk in &manifest.chunks {
+            let bytes = self.cas.get_chunk(&chunk.hash)?;
+            out.extend_from_slice(&bytes);
+        }
+        Ok(Some(out))
+    }
+
+    /// Scans the working tree without mutating CAS to inspect modified/added/deleted paths.
+    fn scan_working_tree_readonly(&self) -> Result<(BTreeMap<String, Option<String>>, Vec<String>, Vec<String>)> {
+        let rules = self.load_vrignore_rules();
+        let rule_refs: Vec<&str> = rules.iter().map(|s| s.as_str()).collect();
+        let mut entries: BTreeMap<String, Option<String>> = BTreeMap::new();
+        let mut ignored = Vec::new();
+        let mut blocked = Vec::new();
+        self.scan_dir_readonly(&self.root, "", &rule_refs, &mut entries, &mut ignored, &mut blocked)?;
+        Ok((entries, ignored, blocked))
+    }
+
+    fn scan_dir_readonly(
+        &self,
+        dir_abs: &Path,
+        rel_prefix: &str,
+        rules: &[&str],
+        entries: &mut BTreeMap<String, Option<String>>,
+        ignored: &mut Vec<String>,
+        blocked: &mut Vec<String>,
+    ) -> Result<()> {
+        let mut list = Vec::new();
+        for entry in fs::read_dir(dir_abs).with_context(|| format!("reading dir {}", dir_abs.display()))? {
+            let entry = entry?;
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".vrai" {
+                continue;
+            }
+            list.push((name, entry.path()));
+        }
+        list.sort_by(|a, b| a.0.cmp(&b.0));
+
+        for (name, path) in list {
+            let rel = if rel_prefix.is_empty() {
+                name
+            } else {
+                format!("{}/{}", rel_prefix, name)
+            };
+            if path.is_dir() {
+                match evaluate_ingestion(&rel, None, rules) {
+                    IngestionDecision::Allow => {
+                        entries.insert(format!("{}/", rel), None);
+                        self.scan_dir_readonly(&path, &rel, rules, entries, ignored, blocked)?;
+                    }
+                    IngestionDecision::IgnoredByVrignore(_) => ignored.push(format!("{}/", rel)),
+                    IngestionDecision::BlockedSecretPath(_) | IngestionDecision::BlockedSecretContent(_) => {
+                        blocked.push(format!("{}/", rel))
+                    }
+                }
+            } else if path.is_file() {
+                let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                let text_opt = std::str::from_utf8(&bytes).ok();
+                match evaluate_ingestion(&rel, text_opt, rules) {
+                    IngestionDecision::Allow => {
+                        let hash = blake3::hash(&bytes).to_hex().to_string();
+                        entries.insert(rel, Some(hash));
+                    }
+                    IngestionDecision::IgnoredByVrignore(_) => ignored.push(rel),
+                    IngestionDecision::BlockedSecretPath(_) | IngestionDecision::BlockedSecretContent(_) => {
+                        blocked.push(rel)
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Computes read-only working tree status (modified, added, deleted) compared against HEAD.
+    pub fn working_status(&self) -> Result<WorkingStatus> {
+        let head = self.resolve_commit("@")?;
+        let (disk, ignored, blocked) = self.scan_working_tree_readonly()?;
+        let mut status = WorkingStatus {
+            ignored,
+            blocked,
+            ..Default::default()
+        };
+
+        for (path, disk_hash) in &disk {
+            match head.tree.get(path) {
+                None => status.added.push(path.clone()),
+                Some(manifest_hash) => {
+                    if let Some(h) = disk_hash {
+                        if let Some(manifest) = self.db.get_manifest(manifest_hash)? {
+                            if manifest.content_hash != *h {
+                                status.modified.push(path.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        for path in head.tree.keys() {
+            if !disk.contains_key(path) {
+                status.deleted.push(path.clone());
+            }
+        }
+
+        Ok(status)
+    }
+
+    /// Diffs the current working tree against HEAD (optionally restricted to one path or directory prefix).
+    pub fn diff_working_tree(&self, path_filter: Option<&str>) -> Result<Vec<FileDiff>> {
+        let head = self.resolve_commit("@")?;
+        let (disk, _, _) = self.scan_working_tree_readonly()?;
+        let filter = path_filter.map(Self::normalize_rel).filter(|s| !s.is_empty());
+
+        let mut all_paths: BTreeSet<String> = head.tree.keys().cloned().collect();
+        all_paths.extend(disk.keys().cloned());
+
+        let mut diffs = Vec::new();
+        for path in all_paths {
+            if let Some(ref f) = filter {
+                let p_clean = path.trim_end_matches('/');
+                if p_clean != f && !p_clean.starts_with(&format!("{}/", f)) {
+                    continue;
+                }
+            }
+
+            let is_dir = path.ends_with('/');
+            let in_head = head.tree.get(&path);
+            let in_disk = disk.get(&path);
+
+            match (in_head, in_disk) {
+                (Some(_), Some(_)) if is_dir => continue,
+                (None, Some(_)) if is_dir => {
+                    diffs.push(FileDiff {
+                        path,
+                        kind: DiffKind::Added,
+                        is_binary: false,
+                        is_dir: true,
+                        lines: Vec::new(),
+                    });
+                }
+                (Some(_), None) if is_dir => {
+                    diffs.push(FileDiff {
+                        path,
+                        kind: DiffKind::Deleted,
+                        is_binary: false,
+                        is_dir: true,
+                        lines: Vec::new(),
+                    });
+                }
+                (Some(mh), Some(Some(disk_hash))) => {
+                    let manifest = self.db.get_manifest(mh)?;
+                    if manifest.as_ref().map(|m| m.content_hash.as_str()) == Some(disk_hash.as_str()) {
+                        continue;
+                    }
+                    let old_bytes = self.read_file_from_commit(&head, &path)?.unwrap_or_default();
+                    let new_bytes = fs::read(self.root.join(&path)).unwrap_or_default();
+                    diffs.push(build_file_diff(path, DiffKind::Modified, &old_bytes, &new_bytes));
+                }
+                (None, Some(Some(_))) => {
+                    let new_bytes = fs::read(self.root.join(&path)).unwrap_or_default();
+                    diffs.push(build_file_diff(path, DiffKind::Added, &[], &new_bytes));
+                }
+                (Some(_), None) => {
+                    let old_bytes = self.read_file_from_commit(&head, &path)?.unwrap_or_default();
+                    diffs.push(build_file_diff(path, DiffKind::Deleted, &old_bytes, &[]));
+                }
+                _ => {}
+            }
+        }
+        Ok(diffs)
+    }
+
+    /// Diffs a commit against its parent commit.
+    pub fn diff_commit(&self, rev: &str, path_filter: Option<&str>) -> Result<Vec<FileDiff>> {
+        let commit = self.resolve_commit(rev)?;
+        let parent = match commit.parents.first() {
+            Some(pid) => self.db.get_commit(pid)?,
+            None => None,
+        };
+        let filter = path_filter.map(Self::normalize_rel).filter(|s| !s.is_empty());
+
+        let mut all_paths: BTreeSet<String> = commit.tree.keys().cloned().collect();
+        if let Some(ref p) = parent {
+            all_paths.extend(p.tree.keys().cloned());
+        }
+
+        let mut diffs = Vec::new();
+        for path in all_paths {
+            if let Some(ref f) = filter {
+                let p_clean = path.trim_end_matches('/');
+                if p_clean != f && !p_clean.starts_with(&format!("{}/", f)) {
+                    continue;
+                }
+            }
+            let old_mh = parent.as_ref().and_then(|p| p.tree.get(&path));
+            let new_mh = commit.tree.get(&path);
+            if old_mh == new_mh {
+                continue;
+            }
+            let is_dir = path.ends_with('/');
+            if is_dir {
+                diffs.push(FileDiff {
+                    path,
+                    kind: if new_mh.is_some() { DiffKind::Added } else { DiffKind::Deleted },
+                    is_binary: false,
+                    is_dir: true,
+                    lines: Vec::new(),
+                });
+                continue;
+            }
+            let old_bytes = match &parent {
+                Some(p) => self.read_file_from_commit(p, &path)?.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let new_bytes = self.read_file_from_commit(&commit, &path)?.unwrap_or_default();
+            let kind = match (old_mh, new_mh) {
+                (None, Some(_)) => DiffKind::Added,
+                (Some(_), None) => DiffKind::Deleted,
+                _ => DiffKind::Modified,
+            };
+            diffs.push(build_file_diff(path, kind, &old_bytes, &new_bytes));
+        }
+        Ok(diffs)
+    }
+
+    /// Restores working tree files/directories back to a revision (default "@"/HEAD).
+    pub fn restore_paths(&self, paths: &[String], rev: &str) -> Result<Vec<String>> {
+        let target = self.resolve_commit(rev)?;
+        let head = self.resolve_commit("@")?;
+        let mut restored = Vec::new();
+
+        let restore_all = paths.is_empty()
+            || paths.iter().any(|p| {
+                let n = Self::normalize_rel(p);
+                n.is_empty() || n == "."
+            });
+
+        if restore_all {
+            // Remove files tracked in HEAD that no longer exist in target
+            for head_path in head.tree.keys() {
+                if !target.tree.contains_key(head_path) {
+                    let abs = self.root.join(head_path.trim_end_matches('/'));
+                    if head_path.ends_with('/') {
+                        let _ = fs::remove_dir(&abs);
+                    } else if abs.exists() {
+                        let _ = fs::remove_file(&abs);
+                        restored.push(format!("removed {}", head_path));
+                    }
+                }
+            }
+            for (path, mh) in &target.tree {
+                self.materialize_entry(&target, path, mh)?;
+                restored.push(path.clone());
+            }
+        } else {
+            for raw in paths {
+                let norm = Self::normalize_rel(raw);
+                let dir_key = format!("{}/", norm);
+                if let Some(mh) = target.tree.get(&norm) {
+                    self.materialize_entry(&target, &norm, mh)?;
+                    restored.push(norm);
+                } else if let Some(mh) = target.tree.get(&dir_key) {
+                    self.materialize_entry(&target, &dir_key, mh)?;
+                    restored.push(dir_key.clone());
+                    for (p, sub_mh) in &target.tree {
+                        if p.starts_with(&dir_key) && p != &dir_key {
+                            self.materialize_entry(&target, p, sub_mh)?;
+                            restored.push(p.clone());
+                        }
+                    }
+                } else {
+                    anyhow::bail!("path '{}' is not tracked in revision '{}'", raw, rev);
+                }
+            }
+        }
+
+        self.db.append_audit(&AuditEntry::new(
+            "restore",
+            "human:dev",
+            Some(&target.id),
+            &format!("restored {} path(s) from {}", restored.len(), &target.id[..12.min(target.id.len())]),
+        ))?;
+        Ok(restored)
+    }
+
+    fn materialize_entry(&self, commit: &DagCommit, path: &str, _manifest_hash: &str) -> Result<()> {
+        if path.ends_with('/') {
+            fs::create_dir_all(self.root.join(path.trim_end_matches('/')))?;
+            return Ok(());
+        }
+        let bytes = self
+            .read_file_from_commit(commit, path)?
+            .with_context(|| format!("could not read {} from commit {}", path, commit.id))?;
+        let abs = self.root.join(path);
+        if let Some(parent) = abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&abs, &bytes).with_context(|| format!("restoring {}", abs.display()))?;
+        Ok(())
+    }
+
+    /// Reverts a commit (default HEAD) by restoring its parent tree on disk and recording a signed revert commit.
+    pub fn revert_commit(&self, rev: &str, agent_id: &str) -> Result<DagCommit> {
+        let target = self.resolve_commit(rev)?;
+        let parent_id = target
+            .parents
+            .first()
+            .context("cannot revert root commit (no parent)")?
+            .clone();
+        let parent = self
+            .db
+            .get_commit(&parent_id)?
+            .with_context(|| format!("parent commit missing: {}", parent_id))?;
+
+        // Sync disk to parent's tree
+        let _ = self.restore_paths(&[], &parent.id)?;
+
+        let msg = format!("revert: {}", target.message);
+        let commit = self.commit_signed(
+            &msg,
+            agent_id,
+            &format!("vrai revert {}", &target.id[..12.min(target.id.len())]),
+            VerificationStatus::Passed,
+            parent.tree.clone(),
+        )?;
+        Ok(commit)
+    }
+
+    /// Rewrites the commit message of HEAD while keeping change_id, parents, tree, and valid attestations.
+    pub fn describe_head(&self, new_message: &str) -> Result<DagCommit> {
+        let head = self.resolve_commit("@")?;
+        let mut prov = self.identity.sign_commit(
+            &head.change_id,
+            &head.parents,
+            &head.tree_hash,
+            &head.author,
+            new_message,
+            &head.provenance.agent_id,
+            &head.provenance.prompt_hash,
+            head.provenance.tool_trace.clone(),
+            head.provenance.verification,
+            &head.provenance.compiler_output,
+        )?;
+        // Attestations bind to tree_hash, which is unchanged, so they stay valid.
+        prov.attestations = head.provenance.attestations.clone();
+
+        let commit = DagCommit::new(
+            head.change_id.clone(),
+            head.parents.clone(),
+            head.tree.clone(),
+            head.author.clone(),
+            new_message.to_string(),
+            false,
+            prov,
+        );
+        self.db.put_commit(&commit)?;
+        self.db.set_head(&commit.id)?;
+        self.db.append_audit(&AuditEntry::new(
+            "describe",
+            &head.author,
+            Some(&commit.id),
+            &format!("reworded {} -> {}", &head.id[..12.min(head.id.len())], new_message),
+        ))?;
+        Ok(commit)
+    }
+
+    /// Amends HEAD with current working-tree edits (and optional new message), preserving change_id and parents.
+    pub fn amend_head(
+        &self,
+        new_message: Option<&str>,
+        agent_id: Option<&str>,
+        verification: Option<VerificationStatus>,
+    ) -> Result<(DagCommit, IngestSummary)> {
+        let head = self.resolve_commit("@")?;
+        let (tree, summary) = self.snapshot_working_tree()?;
+        let tree_hash = dag::compute_tree_hash(&tree);
+        let msg = new_message.unwrap_or(&head.message).to_string();
+        let actor = agent_id.unwrap_or(&head.provenance.agent_id).to_string();
+        let verify = verification.unwrap_or(head.provenance.verification);
+        let prompt_hash = blake3::hash(msg.as_bytes()).to_hex()[..16].to_string();
+
+        let mut prov = self.identity.sign_commit(
+            &head.change_id,
+            &head.parents,
+            &tree_hash,
+            &actor,
+            &msg,
+            &actor,
+            &prompt_hash,
+            vec!["vrai.amend".into()],
+            verify,
+            match verify {
+                VerificationStatus::Passed => "amended & verified",
+                VerificationStatus::Failed => "amended with failed verification",
+                VerificationStatus::Unverified => "amended (unverified)",
+            },
+        )?;
+        if tree_hash == head.tree_hash {
+            prov.attestations = head.provenance.attestations.clone();
+        }
+
+        let commit = DagCommit::new(
+            head.change_id.clone(),
+            head.parents.clone(),
+            tree,
+            actor.clone(),
+            msg.clone(),
+            false,
+            prov,
+        );
+        self.db.put_commit(&commit)?;
+        self.db.set_head(&commit.id)?;
+        self.db.append_audit(&AuditEntry::new(
+            "amend",
+            &actor,
+            Some(&commit.id),
+            &format!("amended {} -> {}", &head.id[..12.min(head.id.len())], msg),
+        ))?;
+        Ok((commit, summary))
+    }
+
+    /// Cryptographically verifies a commit's signature, Merkle tree hash, manifests, CAS chunks, and attestations.
+    pub fn verify_commit(&self, rev: &str) -> Result<CommitVerification> {
+        let commit = self.resolve_commit(rev)?;
+        let mut errors = Vec::new();
+
+        let signature_valid = verify_envelope(
+            &commit.change_id,
+            &commit.parents,
+            &commit.tree_hash,
+            &commit.author,
+            &commit.message,
+            &commit.provenance,
+        )
+        .unwrap_or(false);
+        if !signature_valid {
+            errors.push("Ed25519 provenance signature is invalid".into());
+        }
+
+        let recomputed_tree = dag::compute_tree_hash(&commit.tree);
+        let tree_hash_valid = recomputed_tree == commit.tree_hash;
+        if !tree_hash_valid {
+            errors.push(format!(
+                "tree hash mismatch: stored {} != computed {}",
+                &commit.tree_hash[..12],
+                &recomputed_tree[..12]
+            ));
+        }
+
+        let mut manifests_ok = true;
+        let mut chunks_ok = true;
+        for (path, mh) in &commit.tree {
+            match self.db.get_manifest(mh)? {
+                None => {
+                    manifests_ok = false;
+                    errors.push(format!("missing manifest {} for {}", mh, path));
+                }
+                Some(m) => {
+                    for chunk in &m.chunks {
+                        if let Err(e) = self.cas.get_chunk(&chunk.hash) {
+                            chunks_ok = false;
+                            errors.push(format!("chunk {} corrupt/missing ({}): {}", &chunk.hash[..12], path, e));
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut attestations_valid = 0usize;
+        let mut attestations_invalid = 0usize;
+        for att in &commit.provenance.attestations {
+            if verify_attestation(&commit.tree_hash, att).unwrap_or(false) {
+                attestations_valid += 1;
+            } else {
+                attestations_invalid += 1;
+                errors.push(format!("invalid attestation signature from {}", att.signer_id));
+            }
+        }
+
+        Ok(CommitVerification {
+            commit_id: commit.id,
+            change_id: commit.change_id,
+            signature_valid,
+            tree_hash_valid,
+            manifests_ok,
+            chunks_ok,
+            attestations_valid,
+            attestations_invalid,
+            errors,
+        })
+    }
+
+    /// Attaches a role-signed post-commit attestation (compiler, sonarqube, rag-review, or human) without mutating commit.id.
+    pub fn attest_commit(
+        &self,
+        rev: &str,
+        kind: AttestationKind,
+        signer_id: &str,
+        status: VerificationStatus,
+        summary: &str,
+    ) -> Result<DagCommit> {
+        let mut commit = self.resolve_commit(rev)?;
+        let role_name = match kind {
+            AttestationKind::Compiler => "compiler",
+            AttestationKind::Sonarqube => "sonarqube",
+            AttestationKind::RagReview => "rag-review",
+            AttestationKind::Human => "human",
+        };
+        let role_identity = self.identity.derive_role(role_name);
+        let att = role_identity.sign_attestation(
+            &commit.tree_hash,
+            kind,
+            signer_id,
+            status,
+            summary,
+            None,
+            None,
+            Vec::new(),
+            0,
+            0,
+            0,
+            if kind == AttestationKind::Sonarqube && status == VerificationStatus::Passed {
+                92.0
+            } else {
+                0.0
+            },
+            0.0,
+        );
+        commit.provenance.attestations.push(att);
+        self.db.put_commit(&commit)?;
+        self.db.append_audit(&AuditEntry::new(
+            "attest",
+            signer_id,
+            Some(&commit.id),
+            &format!("attached {} attestation ({:?}): {}", role_name, status, summary),
+        ))?;
+        Ok(commit)
+    }
+}
+
+fn build_file_diff(path: String, kind: DiffKind, old_bytes: &[u8], new_bytes: &[u8]) -> FileDiff {
+    let old_text = std::str::from_utf8(old_bytes);
+    let new_text = std::str::from_utf8(new_bytes);
+    match (old_text, new_text) {
+        (Ok(a), Ok(b)) => FileDiff {
+            path,
+            kind,
+            is_binary: false,
+            is_dir: false,
+            lines: compute_line_diff(a, b),
+        },
+        _ => FileDiff {
+            path,
+            kind,
+            is_binary: true,
+            is_dir: false,
+            lines: Vec::new(),
+        },
+    }
+}
+
+/// Computes a concise context-trimmed line diff with zero external dependencies.
+fn compute_line_diff(before: &str, after: &str) -> Vec<DiffLine> {
+    let a: Vec<&str> = before.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+
+    let raw: Vec<DiffLine> = if a.len().saturating_mul(b.len()) <= 250_000 {
+        let m = a.len();
+        let n = b.len();
+        let mut dp = vec![vec![0usize; n + 1]; m + 1];
+        for i in (0..m).rev() {
+            for j in (0..n).rev() {
+                dp[i][j] = if a[i] == b[j] {
+                    dp[i + 1][j + 1] + 1
+                } else {
+                    dp[i + 1][j].max(dp[i][j + 1])
+                };
+            }
+        }
+        let mut out = Vec::new();
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < m && j < n {
+            if a[i] == b[j] {
+                out.push(DiffLine::Context(a[i].to_string()));
+                i += 1;
+                j += 1;
+            } else if dp[i + 1][j] >= dp[i][j + 1] {
+                out.push(DiffLine::Remove(a[i].to_string()));
+                i += 1;
+            } else {
+                out.push(DiffLine::Add(b[j].to_string()));
+                j += 1;
+            }
+        }
+        while i < m {
+            out.push(DiffLine::Remove(a[i].to_string()));
+            i += 1;
+        }
+        while j < n {
+            out.push(DiffLine::Add(b[j].to_string()));
+            j += 1;
+        }
+        out
+    } else {
+        // Linear-time fallback for very large files
+        let mut start = 0usize;
+        while start < a.len() && start < b.len() && a[start] == b[start] {
+            start += 1;
+        }
+        let mut end_a = a.len();
+        let mut end_b = b.len();
+        while end_a > start && end_b > start && a[end_a - 1] == b[end_b - 1] {
+            end_a -= 1;
+            end_b -= 1;
+        }
+        let mut out = Vec::new();
+        for line in &a[start..end_a] {
+            out.push(DiffLine::Remove((*line).to_string()));
+        }
+        for line in &b[start..end_b] {
+            out.push(DiffLine::Add((*line).to_string()));
+        }
+        out
+    };
+
+    // Keep up to 3 context lines around edits for clean CLI output
+    let radius = 3usize;
+    let changed: Vec<bool> = raw
+        .iter()
+        .map(|l| matches!(l, DiffLine::Add(_) | DiffLine::Remove(_)))
+        .collect();
+    let mut keep = vec![false; raw.len()];
+    for (idx, is_chg) in changed.iter().enumerate() {
+        if *is_chg {
+            let lo = idx.saturating_sub(radius);
+            let hi = (idx + radius + 1).min(raw.len());
+            for k in keep.iter_mut().take(hi).skip(lo) {
+                *k = true;
+            }
+        }
+    }
+
+    let mut compact = Vec::new();
+    let mut skipping = false;
+    for (idx, line) in raw.into_iter().enumerate() {
+        if keep[idx] {
+            if skipping && !compact.is_empty() {
+                compact.push(DiffLine::HunkSep);
+            }
+            skipping = false;
+            compact.push(line);
+        } else {
+            skipping = true;
+        }
+    }
+    compact
 }
 
 fn chrono_like_ns() -> u128 {
@@ -1117,6 +1921,15 @@ impl SigningIdentity {
         Ok(Self { signing_key })
     }
 
+    /// Derives a deterministic, cryptographically distinct Ed25519 key for an attestation role.
+    pub fn derive_role(&self, role: &str) -> Self {
+        let context = format!("vrai::role-key::v1::{}", role);
+        let derived = blake3::derive_key(&context, &self.signing_key.to_bytes());
+        Self {
+            signing_key: SigningKey::from_bytes(&derived),
+        }
+    }
+
     pub fn canonical_payload(
         change_id: &str,
         parents: &[String],
@@ -1486,9 +2299,9 @@ vcs-core = { path = "../vcs-core" }
     summary: 'Snappy Git/Jujutsu-compatible Linux CLI entrypoint using clap v4 derive.',
     content: `use anyhow::Result;
 use clap::{Parser, Subcommand};
-use vcs_core::provenance::{verify_envelope, VerificationStatus};
+use vcs_core::provenance::{verify_envelope, AttestationKind, VerificationStatus};
 use vcs_core::storage::{AuditLog, DagStore, ObjectStore};
-use vcs_core::VraiRepository;
+use vcs_core::{DiffKind, DiffLine, VraiRepository};
 
 #[derive(Parser)]
 #[command(name = "vrai", about = "VeRsioning AI: cryptographic solo-dev VCS")]
@@ -1501,8 +2314,32 @@ struct Cli {
 enum Commands {
     /// Initialize a local .vrai repository (redb + sharded BLAKE3 CAS)
     Init,
-    /// Show HEAD commit, tracked files/dirs, DAG count, and stored chunk count
+    /// Show HEAD commit, working-tree changes (M/A/D), DAG count, and stored chunk count
     Status,
+    /// Show line diff of working-tree changes vs HEAD (or diff a commit with --rev)
+    Diff {
+        /// Optional file or directory path to filter diff output
+        path: Option<String>,
+        /// Diff a specific commit against its parent instead of the working tree
+        #[arg(long)]
+        rev: Option<String>,
+    },
+    /// Reverse uncommitted edits by restoring file(s) or the whole tree from HEAD or --rev
+    Restore {
+        /// File or directory path(s) to restore (omit or pass "." to restore all tracked files)
+        paths: Vec<String>,
+        /// Revision to restore from (default: @ / HEAD, or @^ for previous commit)
+        #[arg(long, default_value = "@")]
+        rev: String,
+    },
+    /// Reverse a committed change by restoring its parent tree and recording a signed revert commit
+    Revert {
+        /// Commit to revert (default: @ / HEAD)
+        #[arg(default_value = "@")]
+        rev: String,
+        #[arg(long, default_value = "human:dev")]
+        agent: String,
+    },
     /// Ingest a file, directory, or entire working tree (default ".") including empty files/dirs
     Ingest {
         #[arg(default_value = ".")]
@@ -1517,18 +2354,76 @@ enum Commands {
         #[arg(long, default_value = "passed")]
         verify: String,
     },
-    /// Show commit DAG and provenance verification state
+    /// Change the commit message of HEAD (preserves change_id, tree, and attestations)
+    Describe {
+        #[arg(short, long)]
+        message: String,
+    },
+    /// Amend HEAD with current working-tree edits (and optional new -m message)
+    Amend {
+        #[arg(short, long)]
+        message: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        #[arg(long)]
+        verify: Option<String>,
+    },
+    /// Validate a commit's Ed25519 signature, Merkle tree hash, CAS chunks, and attestations
+    Verify {
+        #[arg(default_value = "@")]
+        rev: String,
+    },
+    /// Attach a role-signed validation attestation (compiler, sonarqube, rag-review, human)
+    Attest {
+        /// Role: compiler | sonarqube | rag-review | human
+        kind: String,
+        /// Target commit (default: @ / HEAD)
+        #[arg(default_value = "@")]
+        rev: String,
+        #[arg(long, default_value = "passed")]
+        status: String,
+        #[arg(long)]
+        signer: Option<String>,
+        #[arg(short, long, default_value = "validated via CLI")]
+        summary: String,
+    },
+    /// Show commit metadata, tracked files, signature status, and attestations
+    Show {
+        #[arg(default_value = "@")]
+        rev: String,
+    },
+    /// Show commit DAG from HEAD backwards with provenance verification state
     Log {
         #[arg(long, default_value_t = false)]
         graph: bool,
+        #[arg(short = 'n', long, default_value_t = 20)]
+        limit: usize,
     },
     /// Print immutable audit log entries
     Audit {
         #[arg(short, long, default_value_t = 15)]
         limit: usize,
     },
-    /// Run full Merkle integrity & Ed25519 signature audit
+    /// Run full Merkle integrity & Ed25519 signature audit across the whole repository
     Fsck,
+}
+
+fn parse_status(s: &str) -> VerificationStatus {
+    match s.to_ascii_lowercase().as_str() {
+        "passed" | "pass" | "ok" => VerificationStatus::Passed,
+        "failed" | "fail" => VerificationStatus::Failed,
+        _ => VerificationStatus::Unverified,
+    }
+}
+
+fn parse_attestation_kind(s: &str) -> Result<AttestationKind> {
+    match s.to_ascii_lowercase().as_str() {
+        "compiler" | "ci" => Ok(AttestationKind::Compiler),
+        "sonarqube" | "sonar" => Ok(AttestationKind::Sonarqube),
+        "rag-review" | "rag" | "uml" => Ok(AttestationKind::RagReview),
+        "human" | "po" => Ok(AttestationKind::Human),
+        _ => anyhow::bail!("unknown attestation kind '{}' (expected: compiler, sonarqube, rag-review, human)", s),
+    }
 }
 
 fn main() -> Result<()> {
@@ -1540,22 +2435,92 @@ fn main() -> Result<()> {
             println!("Initialized .vrai/store.redb and .vrai/objects/");
         }
         Commands::Status => {
-            let head = repo.db.head_commit()?.unwrap_or_default();
-            let commits = repo.db.list_commits()?;
+            let head = repo.resolve_commit("@")?;
+            let commits = repo.db.list_commits()?.len();
             let chunks = repo.cas.list_chunks()?.len();
-            let (files, dirs) = commits
-                .iter()
-                .find(|c| c.id == head)
-                .map(|c| {
-                    let d = c.tree.keys().filter(|k| k.ends_with('/')).count();
-                    let f = c.tree.len().saturating_sub(d);
-                    (f, d)
-                })
-                .unwrap_or((0, 0));
-            println!("HEAD:   {}", &head[..12.min(head.len())]);
+            let dirs = head.tree.keys().filter(|k| k.ends_with('/')).count();
+            let files = head.tree.len().saturating_sub(dirs);
+            let ws = repo.working_status()?;
+
+            println!(
+                "HEAD:   {} (change {}) — {}",
+                &head.id[..12.min(head.id.len())],
+                &head.change_id[..8.min(head.change_id.len())],
+                head.message
+            );
             println!("TREE:   {} files, {} dirs tracked", files, dirs);
-            println!("DAG:    {} commits", commits.len());
-            println!("CAS:    {} unique BLAKE3 chunks", chunks);
+            println!("DAG:    {} commits · {} unique BLAKE3 chunks", commits, chunks);
+
+            if ws.modified.is_empty() && ws.added.is_empty() && ws.deleted.is_empty() {
+                println!("WORK:   clean (no uncommitted changes)");
+            } else {
+                println!("WORK:   uncommitted changes vs HEAD:");
+                for p in &ws.modified {
+                    println!("  M  {}", p);
+                }
+                for p in &ws.added {
+                    println!("  A  {}", p);
+                }
+                for p in &ws.deleted {
+                    println!("  D  {}", p);
+                }
+            }
+            if !ws.blocked.is_empty() {
+                println!("BLOCKED (secrets): {}", ws.blocked.join(", "));
+            }
+        }
+        Commands::Diff { path, rev } => {
+            let diffs = match rev {
+                Some(ref r) => repo.diff_commit(r, path.as_deref())?,
+                None => repo.diff_working_tree(path.as_deref())?,
+            };
+            if diffs.is_empty() {
+                println!("No differences.");
+            } else {
+                for d in diffs {
+                    let tag = match d.kind {
+                        DiffKind::Added => "added",
+                        DiffKind::Modified => "modified",
+                        DiffKind::Deleted => "deleted",
+                    };
+                    println!("diff --vrai {} ({})", d.path, tag);
+                    if d.is_dir {
+                        println!("  [directory {}]", tag);
+                        continue;
+                    }
+                    if d.is_binary {
+                        println!("  [binary file {}]", tag);
+                        continue;
+                    }
+                    for line in d.lines {
+                        match line {
+                            DiffLine::Context(s) => println!("  {}", s),
+                            DiffLine::Remove(s) => println!("- {}", s),
+                            DiffLine::Add(s) => println!("+ {}", s),
+                            DiffLine::HunkSep => println!("..."),
+                        }
+                    }
+                }
+            }
+        }
+        Commands::Restore { paths, rev } => {
+            let restored = repo.restore_paths(&paths, &rev)?;
+            println!("Restored {} entry/entries from {}:", restored.len(), rev);
+            for p in restored.iter().take(25) {
+                println!("  {}", p);
+            }
+            if restored.len() > 25 {
+                println!("  ... and {} more", restored.len() - 25);
+            }
+        }
+        Commands::Revert { rev, agent } => {
+            let commit = repo.revert_commit(&rev, &agent)?;
+            println!(
+                "Reverted {} -> new commit {} ({})",
+                rev,
+                &commit.id[..12.min(commit.id.len())],
+                commit.message
+            );
         }
         Commands::Ingest { path } => {
             let summary = repo.ingest_path(&path)?;
@@ -1575,11 +2540,7 @@ fn main() -> Result<()> {
             }
         }
         Commands::Commit { message, agent, verify } => {
-            let status = match verify.as_str() {
-                "passed" => VerificationStatus::Passed,
-                "failed" => VerificationStatus::Failed,
-                _ => VerificationStatus::Unverified,
-            };
+            let status = parse_status(&verify);
             let (tree, summary) = repo.snapshot_working_tree()?;
             let commit = repo.commit_signed(&message, &agent, &message, status, tree)?;
             println!(
@@ -1595,12 +2556,120 @@ fn main() -> Result<()> {
                 println!("  BLOCKED (secrets): {}", summary.blocked.join(", "));
             }
         }
-        Commands::Log { graph } => {
-            for c in repo.db.list_commits()? {
-                let prefix = if graph { "○  " } else { "" };
+        Commands::Describe { message } => {
+            let commit = repo.describe_head(&message)?;
+            println!(
+                "Updated message on change {} -> commit {} (re-signed)",
+                &commit.change_id[..8.min(commit.change_id.len())],
+                &commit.id[..12.min(commit.id.len())]
+            );
+            println!("  message: {}", commit.message);
+        }
+        Commands::Amend { message, agent, verify } => {
+            let v = verify.as_deref().map(parse_status);
+            let (commit, summary) = repo.amend_head(message.as_deref(), agent.as_deref(), v)?;
+            println!(
+                "Amended change {} -> commit {} ({} files, {} dirs)",
+                &commit.change_id[..8.min(commit.change_id.len())],
+                &commit.id[..12.min(commit.id.len())],
+                summary.files_ingested,
+                summary.dirs_recorded
+            );
+            println!("  message: {}", commit.message);
+        }
+        Commands::Verify { rev } => {
+            let report = repo.verify_commit(&rev)?;
+            let badge = if report.is_valid() { "VALID" } else { "INVALID" };
+            println!(
+                "Verify {} (change {}) -> [{}]",
+                &report.commit_id[..12.min(report.commit_id.len())],
+                &report.change_id[..8.min(report.change_id.len())],
+                badge
+            );
+            println!(
+                "  signature={}  tree_hash={}  manifests={}  chunks={}",
+                if report.signature_valid { "OK" } else { "FAIL" },
+                if report.tree_hash_valid { "OK" } else { "FAIL" },
+                if report.manifests_ok { "OK" } else { "FAIL" },
+                if report.chunks_ok { "OK" } else { "FAIL" }
+            );
+            println!(
+                "  attestations: {} valid, {} invalid",
+                report.attestations_valid, report.attestations_invalid
+            );
+            for err in &report.errors {
+                println!("  ERROR: {}", err);
+            }
+            if !report.is_valid() {
+                std::process::exit(1);
+            }
+        }
+        Commands::Attest { kind, rev, status, signer, summary } => {
+            let k = parse_attestation_kind(&kind)?;
+            let st = parse_status(&status);
+            let default_signer = match k {
+                AttestationKind::Compiler => "ci:cargo-runner",
+                AttestationKind::Sonarqube => "scanner:sonarqube-10.6",
+                AttestationKind::RagReview => "agent:pinerung-rag-reviewer",
+                AttestationKind::Human => "human:product-owner",
+            };
+            let signer_id = signer.as_deref().unwrap_or(default_signer);
+            let commit = repo.attest_commit(&rev, k, signer_id, st, &summary)?;
+            println!(
+                "Attached {:?} attestation [{:?}] to {} (signer: {})",
+                k,
+                st,
+                &commit.id[..12.min(commit.id.len())],
+                signer_id
+            );
+        }
+        Commands::Show { rev } => {
+            let c = repo.resolve_commit(&rev)?;
+            let ok = verify_envelope(&c.change_id, &c.parents, &c.tree_hash, &c.author, &c.message, &c.provenance)?;
+            println!("commit  {}", c.id);
+            println!("change  {}", c.change_id);
+            println!("tree    {}", c.tree_hash);
+            println!("author  {}", c.author);
+            println!("message {}", c.message);
+            println!("sig     {}", if ok { "[SIG OK]" } else { "[BAD SIG]" });
+            println!("verify  {:?}", c.provenance.verification);
+            if !c.provenance.attestations.is_empty() {
+                println!("attestations ({}):", c.provenance.attestations.len());
+                for a in &c.provenance.attestations {
+                    println!("  - {:?} [{:?}] {} — {}", a.kind, a.status, a.signer_id, a.summary);
+                }
+            }
+            println!("tree entries ({}):", c.tree.len());
+            for (p, mh) in &c.tree {
+                println!("  {}  {}", &mh[..12.min(mh.len())], p);
+            }
+        }
+        Commands::Log { graph, limit } => {
+            let head_id = repo.db.head_commit()?.unwrap_or_default();
+            for c in repo.history_from_head(limit)? {
+                let is_head = c.id == head_id;
+                let prefix = if graph {
+                    if is_head { "@  " } else { "○  " }
+                } else {
+                    ""
+                };
                 let ok = verify_envelope(&c.change_id, &c.parents, &c.tree_hash, &c.author, &c.message, &c.provenance)?;
                 let sig_tag = if ok { "[SIG OK]" } else { "[BAD SIG]" };
-                println!("{}{} {} {} — {}", prefix, &c.change_id[..8], sig_tag, c.message, c.provenance.agent_id);
+                let att_tag = if c.provenance.attestations.is_empty() {
+                    String::new()
+                } else {
+                    format!(" [{} att]", c.provenance.attestations.len())
+                };
+                println!(
+                    "{}{} {} {}{} {} — {}",
+                    prefix,
+                    &c.change_id[..8.min(c.change_id.len())],
+                    &c.id[..10.min(c.id.len())],
+                    sig_tag,
+                    att_tag,
+                    c.message,
+                    c.provenance.agent_id
+                );
             }
         }
         Commands::Audit { limit } => {
@@ -2012,6 +3081,87 @@ fn recursive_ingest_captures_nested_files_empty_files_and_empty_dirs() {
     let dir_manifest = repo.db.get_manifest(stored.tree.get("empty-dir/").unwrap()).unwrap().unwrap();
     assert!(dir_manifest.is_dir);
     assert!(dir_manifest.chunks.is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+`,
+  },
+  {
+    path: 'crates/vcs-core/tests/basic_workflow.rs',
+    language: 'rust',
+    summary: 'Integration test covering everyday CLI operations: status, diff, restore, amend, describe, verify, attest, and revert.',
+    content: `use std::fs;
+use std::path::PathBuf;
+use vcs_core::provenance::{AttestationKind, VerificationStatus};
+use vcs_core::{DiffKind, DiffLine, VraiRepository};
+
+fn temp_repo_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("vrai-{}-{}", label, std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp repo dir");
+    dir
+}
+
+#[test]
+fn everyday_diff_restore_amend_describe_verify_and_revert() {
+    let dir = temp_repo_dir("basic-workflow");
+    fs::write(dir.join("app.txt"), "line 1\\nline 2\\n").unwrap();
+
+    let repo = VraiRepository::init(&dir).expect("init repo");
+    let (tree, _) = repo.snapshot_working_tree().expect("snapshot");
+    let c1 = repo
+        .commit_signed("feat: initial app", "human:dev", "init", VerificationStatus::Passed, tree)
+        .expect("commit 1");
+
+    // 1. Edit file -> status & diff detect the change
+    fs::write(dir.join("app.txt"), "line 1\\nline 2 edited\\nline 3\\n").unwrap();
+    let status = repo.working_status().expect("status");
+    assert_eq!(status.modified, vec!["app.txt".to_string()]);
+
+    let diffs = repo.diff_working_tree(Some("app.txt")).expect("diff");
+    assert_eq!(diffs.len(), 1);
+    assert_eq!(diffs[0].kind, DiffKind::Modified);
+    assert!(diffs[0].lines.iter().any(|l| matches!(l, DiffLine::Remove(s) if s == "line 2")));
+    assert!(diffs[0].lines.iter().any(|l| matches!(l, DiffLine::Add(s) if s == "line 2 edited")));
+
+    // 2. Restore reverses uncommitted edit back to HEAD
+    repo.restore_paths(&["app.txt".into()], "@").expect("restore");
+    assert_eq!(fs::read_to_string(dir.join("app.txt")).unwrap(), "line 1\\nline 2\\n");
+    assert!(repo.working_status().unwrap().modified.is_empty());
+
+    // 3. Edit & amend HEAD (preserves change_id & parents)
+    fs::write(dir.join("app.txt"), "line 1\\nline 2 v2\\n").unwrap();
+    let (amended, _) = repo
+        .amend_head(Some("feat: initial app v2"), None, None)
+        .expect("amend");
+    assert_eq!(amended.change_id, c1.change_id);
+    assert_eq!(amended.parents, c1.parents);
+    assert_eq!(amended.message, "feat: initial app v2");
+
+    // 4. Describe rewrites commit message while preserving change_id & tree_hash
+    let described = repo.describe_head("feat: polished app message").expect("describe");
+    assert_eq!(described.change_id, amended.change_id);
+    assert_eq!(described.tree_hash, amended.tree_hash);
+    assert_eq!(described.message, "feat: polished app message");
+
+    // 5. Attest & verify cryptographically
+    repo.attest_commit("@", AttestationKind::Compiler, "ci:cargo", VerificationStatus::Passed, "tests green")
+        .expect("attest compiler");
+    repo.attest_commit("@", AttestationKind::Human, "human:po", VerificationStatus::Passed, "approved")
+        .expect("attest human");
+    let report = repo.verify_commit("@").expect("verify");
+    assert!(report.is_valid());
+    assert_eq!(report.attestations_valid, 2);
+
+    // 6. Commit a second change and revert it cleanly
+    fs::write(dir.join("app.txt"), "broken change\\n").unwrap();
+    let (tree2, _) = repo.snapshot_working_tree().expect("snapshot 2");
+    let _c2 = repo
+        .commit_signed("wip: broken", "human:dev", "wip", VerificationStatus::Unverified, tree2)
+        .expect("commit 2");
+    let reverted = repo.revert_commit("@", "human:dev").expect("revert");
+    assert!(reverted.message.starts_with("revert:"));
+    assert_eq!(fs::read_to_string(dir.join("app.txt")).unwrap(), "line 1\\nline 2 v2\\n");
 
     let _ = fs::remove_dir_all(&dir);
 }

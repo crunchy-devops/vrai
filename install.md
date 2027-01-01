@@ -111,13 +111,32 @@ vrai ingest ./empty-dir/
 # Snapshot the working tree and create a signed commit with Zero Trust provenance
 vrai commit -m "feat: add initial model" --agent human:dev --verify passed
 
-# Inspect the DAG and signature status
+# Check modified / added / deleted files and quick line diffs
+vrai status
+vrai diff                    # diff working tree vs HEAD
+vrai diff src/main.rs        # diff a single file
+vrai diff --rev @            # diff a commit against its parent
+
+# Reverse changes (uncommitted or already committed)
+vrai restore src/main.rs     # discard uncommitted edit to one file (back to HEAD)
+vrai restore .               # discard all uncommitted edits
+vrai restore src/main.rs --rev @^   # restore file from previous commit
+vrai revert @                # revert the last commit cleanly (creates a signed revert commit)
+
+# Amend edits or change the commit message on HEAD
+vrai describe -m "feat: clearer commit message"   # reword HEAD & re-sign (keeps change_id)
+vrai amend                                        # fold working edits into HEAD (keeps message)
+vrai amend -m "feat: updated message"             # fold working edits + update message
+
+# Validate a change cryptographically & attach attestations
+vrai verify @                                     # verify Ed25519 signature, tree hash & chunks
+vrai attest compiler @ --status passed -s "cargo test ok"
+vrai attest human @ --status passed -s "PO approved"
+vrai show @                                       # inspect commit metadata, files & attestations
+
+# Inspect the DAG, audit trail, and full integrity
 vrai log --graph
-
-# Inspect the immutable audit trail
 vrai audit --limit 10
-
-# Run a full Merkle integrity and Ed25519 signature audit
 vrai fsck
 ```
 
