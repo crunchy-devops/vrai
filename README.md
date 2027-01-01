@@ -157,4 +157,6 @@ cargo test --test ignore_and_secrets
 
 Click **Download Crate** in the app header to export `vrai-rust-mvp.zip` (including `.vrignore`, `skills/pinerung-coder/skills.md`, `policy.toml`, `docker-compose.sonarqube.yml`, `sonar-project.properties`, and `docs/pinerung-uml/`), then see [`install.md`](./install.md) for Linux build, installation, and SonarQube container instructions.
 
+### Practical Guide & Leanpub Manuscript (`docs/`)
 
+Step-by-step hands-on CLI test labs and Leanpub-ready Markdown chapters (`Book.txt` + Chapters 1–6) live in [`docs/`](./docs/README.md).
