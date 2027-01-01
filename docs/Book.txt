@@ -1,6 +1,0 @@
-01-getting-started.md
-02-ingesting-files-and-directories.md
-03-everyday-workflow-diff-undo-amend.md
-04-zero-trust-validation-and-attestations.md
-05-ignore-rules-secrets-and-governance.md
-06-automated-test-suite-and-cheat-sheet.md
