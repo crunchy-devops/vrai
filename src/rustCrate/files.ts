@@ -1340,6 +1340,11 @@ impl VraiRepository {
         } else {
             None
         };
+        let guidelines_tree_hash = if let Some(ref guide_path) = metrics.guidelines_path {
+            Some(compute_guidelines_hash(Path::new(guide_path))?)
+        } else {
+            None
+        };
         let role_identity = self.identity.derive_role(role_name);
         let att = role_identity.sign_attestation(
             &commit.tree_hash,
@@ -1348,8 +1353,8 @@ impl VraiRepository {
             status,
             summary,
             report_hash,
-            None,
-            Vec::new(),
+            guidelines_tree_hash,
+            metrics.rule_refs,
             metrics.bugs,
             metrics.vulnerabilities,
             metrics.hotspots,
@@ -1368,7 +1373,7 @@ impl VraiRepository {
     }
 }
 
-/// Optional quality-gate metrics attached to role-signed attestations (used by SonarQube reviewers).
+/// Optional quality-gate metrics and PlantUML/skills.md bindings attached to attestations.
 #[derive(Debug, Clone, Default)]
 pub struct AttestationMetrics {
     pub bugs: u32,
@@ -1377,6 +1382,47 @@ pub struct AttestationMetrics {
     pub coverage: f32,
     pub duplication: f32,
     pub report_path: Option<String>,
+    pub guidelines_path: Option<String>,
+    pub rule_refs: Vec<String>,
+}
+
+/// Computes a deterministic BLAKE3 hash over a single file or sorted directory tree
+/// (used to pin PlantUML diagrams and skills.md instructions in rag-review attestations).
+pub fn compute_guidelines_hash(path: &Path) -> Result<String> {
+    anyhow::ensure!(path.exists(), "guidelines path does not exist: {}", path.display());
+    if path.is_file() {
+        let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        return Ok(blake3::hash(&bytes).to_hex().to_string());
+    }
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    collect_guidelines_files(path, path, &mut files)?;
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"guidelines-tree\\n");
+    for (rel, abs) in files {
+        let bytes = fs::read(&abs).with_context(|| format!("reading {}", abs.display()))?;
+        hasher.update(format!("{}={}\\n", rel, blake3::hash(&bytes).to_hex()).as_bytes());
+    }
+    Ok(hasher.finalize().to_hex().to_string())
+}
+
+fn collect_guidelines_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("reading dir {}", dir.display()))? {
+        let entry = entry?;
+        let p = entry.path();
+        if p.is_dir() {
+            collect_guidelines_files(root, &p, out)?;
+        } else if p.is_file() {
+            let rel = p
+                .strip_prefix(root)
+                .unwrap_or(&p)
+                .to_string_lossy()
+                .replace('\\\\', "/");
+            out.push((rel, p));
+        }
+    }
+    Ok(())
 }
 
 fn build_file_diff(path: String, kind: DiffKind, old_bytes: &[u8], new_bytes: &[u8]) -> FileDiff {
@@ -2446,6 +2492,12 @@ enum Commands {
         /// Optional JSON/text report file to store in BLAKE3 CAS and bind to the attestation
         #[arg(long)]
         report: Option<String>,
+        /// Optional PlantUML / guidelines directory or file to pin via BLAKE3 tree hash
+        #[arg(long)]
+        guidelines: Option<String>,
+        /// Repeatable rule / design-pattern ID (e.g. --rule-ref UML-STRAT-01)
+        #[arg(long = "rule-ref")]
+        rule_refs: Vec<String>,
     },
     /// Evaluate policy.toml promotion gate (incoming | verified | main) for a commit
     Gate {
@@ -2684,6 +2736,8 @@ fn main() -> Result<()> {
             coverage,
             duplication,
             report,
+            guidelines,
+            rule_refs,
         } => {
             let k = parse_attestation_kind(&kind)?;
             let st = parse_status(&status);
@@ -2706,6 +2760,8 @@ fn main() -> Result<()> {
                 coverage: cov,
                 duplication,
                 report_path: report,
+                guidelines_path: guidelines.clone(),
+                rule_refs: rule_refs.clone(),
             };
             let commit = repo.attest_commit_with_metrics(&rev, k, signer_id, st, &summary, metrics)?;
             println!(
@@ -2720,6 +2776,12 @@ fn main() -> Result<()> {
                     "  sonar metrics: bugs={} vulns={} hotspots={} coverage={:.1}% dup={:.1}%",
                     bugs, vulns, hotspots, cov, duplication
                 );
+            }
+            if let Some(ref g) = guidelines {
+                println!("  guidelines pinned: {}", g);
+            }
+            if !rule_refs.is_empty() {
+                println!("  rule refs: {}", rule_refs.join(", "));
             }
         }
         Commands::Gate { channel, rev } => {
@@ -2770,6 +2832,12 @@ fn main() -> Result<()> {
                     }
                     if let Some(ref rh) = a.report_hash {
                         println!("      report CAS: {}", &rh[..16.min(rh.len())]);
+                    }
+                    if let Some(ref gh) = a.guidelines_tree_hash {
+                        println!("      guidelines BLAKE3: {}", &gh[..16.min(gh.len())]);
+                    }
+                    if !a.rule_refs.is_empty() {
+                        println!("      rules: {}", a.rule_refs.join(", "));
                     }
                 }
             }
