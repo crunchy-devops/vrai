@@ -1289,7 +1289,7 @@ impl VraiRepository {
         })
     }
 
-    /// Attaches a role-signed post-commit attestation (compiler, sonarqube, rag-review, or human) without mutating commit.id.
+    /// Optional quality-gate metrics and report artifact attached to a post-commit attestation.
     pub fn attest_commit(
         &self,
         rev: &str,
@@ -1298,12 +1298,47 @@ impl VraiRepository {
         status: VerificationStatus,
         summary: &str,
     ) -> Result<DagCommit> {
+        let default_cov = if kind == AttestationKind::Sonarqube && status == VerificationStatus::Passed {
+            92.0
+        } else {
+            0.0
+        };
+        self.attest_commit_with_metrics(
+            rev,
+            kind,
+            signer_id,
+            status,
+            summary,
+            AttestationMetrics {
+                coverage: default_cov,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Attaches a role-signed post-commit attestation with explicit SonarQube metrics and optional CAS report file.
+    pub fn attest_commit_with_metrics(
+        &self,
+        rev: &str,
+        kind: AttestationKind,
+        signer_id: &str,
+        status: VerificationStatus,
+        summary: &str,
+        metrics: AttestationMetrics,
+    ) -> Result<DagCommit> {
         let mut commit = self.resolve_commit(rev)?;
         let role_name = match kind {
             AttestationKind::Compiler => "compiler",
             AttestationKind::Sonarqube => "sonarqube",
             AttestationKind::RagReview => "rag-review",
             AttestationKind::Human => "human",
+        };
+        let report_hash = if let Some(ref report_path) = metrics.report_path {
+            let bytes = fs::read(report_path)
+                .with_context(|| format!("reading attestation report {}", report_path))?;
+            Some(self.cas.put_chunk(&bytes)?)
+        } else {
+            None
         };
         let role_identity = self.identity.derive_role(role_name);
         let att = role_identity.sign_attestation(
@@ -1312,18 +1347,14 @@ impl VraiRepository {
             signer_id,
             status,
             summary,
-            None,
+            report_hash,
             None,
             Vec::new(),
-            0,
-            0,
-            0,
-            if kind == AttestationKind::Sonarqube && status == VerificationStatus::Passed {
-                92.0
-            } else {
-                0.0
-            },
-            0.0,
+            metrics.bugs,
+            metrics.vulnerabilities,
+            metrics.hotspots,
+            metrics.coverage,
+            metrics.duplication,
         );
         commit.provenance.attestations.push(att);
         self.db.put_commit(&commit)?;
@@ -1335,6 +1366,17 @@ impl VraiRepository {
         ))?;
         Ok(commit)
     }
+}
+
+/// Optional quality-gate metrics attached to role-signed attestations (used by SonarQube reviewers).
+#[derive(Debug, Clone, Default)]
+pub struct AttestationMetrics {
+    pub bugs: u32,
+    pub vulnerabilities: u32,
+    pub hotspots: u32,
+    pub coverage: f32,
+    pub duplication: f32,
+    pub report_path: Option<String>,
 }
 
 fn build_file_diff(path: String, kind: DiffKind, old_bytes: &[u8], new_bytes: &[u8]) -> FileDiff {
@@ -2299,9 +2341,9 @@ vcs-core = { path = "../vcs-core" }
     summary: 'Snappy Git/Jujutsu-compatible Linux CLI entrypoint using clap v4 derive.',
     content: `use anyhow::Result;
 use clap::{Parser, Subcommand};
-use vcs_core::provenance::{verify_envelope, AttestationKind, VerificationStatus};
+use vcs_core::provenance::{evaluate_policy_gate, verify_envelope, AttestationKind, PolicyConfig, VerificationStatus};
 use vcs_core::storage::{AuditLog, DagStore, ObjectStore};
-use vcs_core::{DiffKind, DiffLine, VraiRepository};
+use vcs_core::{AttestationMetrics, DiffKind, DiffLine, VraiRepository};
 
 #[derive(Parser)]
 #[command(name = "vrai", about = "VeRsioning AI: cryptographic solo-dev VCS")]
@@ -2386,6 +2428,32 @@ enum Commands {
         signer: Option<String>,
         #[arg(short, long, default_value = "validated via CLI")]
         summary: String,
+        /// SonarQube bugs count
+        #[arg(long, default_value_t = 0)]
+        bugs: u32,
+        /// SonarQube vulnerabilities count
+        #[arg(long, default_value_t = 0)]
+        vulns: u32,
+        /// SonarQube security hotspots count
+        #[arg(long, default_value_t = 0)]
+        hotspots: u32,
+        /// SonarQube test coverage percentage (e.g. 91.5)
+        #[arg(long)]
+        coverage: Option<f32>,
+        /// SonarQube code duplication percentage (e.g. 1.2)
+        #[arg(long, default_value_t = 0.0)]
+        duplication: f32,
+        /// Optional JSON/text report file to store in BLAKE3 CAS and bind to the attestation
+        #[arg(long)]
+        report: Option<String>,
+    },
+    /// Evaluate policy.toml promotion gate (incoming | verified | main) for a commit
+    Gate {
+        /// Target channel: incoming | verified | main
+        channel: String,
+        /// Target commit (default: @ / HEAD)
+        #[arg(default_value = "@")]
+        rev: String,
     },
     /// Show commit metadata, tracked files, signature status, and attestations
     Show {
@@ -2604,7 +2672,19 @@ fn main() -> Result<()> {
                 std::process::exit(1);
             }
         }
-        Commands::Attest { kind, rev, status, signer, summary } => {
+        Commands::Attest {
+            kind,
+            rev,
+            status,
+            signer,
+            summary,
+            bugs,
+            vulns,
+            hotspots,
+            coverage,
+            duplication,
+            report,
+        } => {
             let k = parse_attestation_kind(&kind)?;
             let st = parse_status(&status);
             let default_signer = match k {
@@ -2614,7 +2694,20 @@ fn main() -> Result<()> {
                 AttestationKind::Human => "human:product-owner",
             };
             let signer_id = signer.as_deref().unwrap_or(default_signer);
-            let commit = repo.attest_commit(&rev, k, signer_id, st, &summary)?;
+            let cov = coverage.unwrap_or(if k == AttestationKind::Sonarqube && st == VerificationStatus::Passed {
+                92.0
+            } else {
+                0.0
+            });
+            let metrics = AttestationMetrics {
+                bugs,
+                vulnerabilities: vulns,
+                hotspots,
+                coverage: cov,
+                duplication,
+                report_path: report,
+            };
+            let commit = repo.attest_commit_with_metrics(&rev, k, signer_id, st, &summary, metrics)?;
             println!(
                 "Attached {:?} attestation [{:?}] to {} (signer: {})",
                 k,
@@ -2622,6 +2715,38 @@ fn main() -> Result<()> {
                 &commit.id[..12.min(commit.id.len())],
                 signer_id
             );
+            if k == AttestationKind::Sonarqube {
+                println!(
+                    "  sonar metrics: bugs={} vulns={} hotspots={} coverage={:.1}% dup={:.1}%",
+                    bugs, vulns, hotspots, cov, duplication
+                );
+            }
+        }
+        Commands::Gate { channel, rev } => {
+            let commit = repo.resolve_commit(&rev)?;
+            let policy = PolicyConfig::default();
+            match evaluate_policy_gate(&policy, &commit.tree_hash, &commit.provenance.attestations, &channel) {
+                Ok(()) => {
+                    println!(
+                        "GATE PASSED: {} (change {}) satisfies '{}' policy",
+                        &commit.id[..12.min(commit.id.len())],
+                        &commit.change_id[..8.min(commit.change_id.len())],
+                        channel
+                    );
+                }
+                Err(errors) => {
+                    println!(
+                        "GATE BLOCKED: {} (change {}) rejected for '{}':",
+                        &commit.id[..12.min(commit.id.len())],
+                        &commit.change_id[..8.min(commit.change_id.len())],
+                        channel
+                    );
+                    for err in errors {
+                        println!("  - {}", err);
+                    }
+                    std::process::exit(1);
+                }
+            }
         }
         Commands::Show { rev } => {
             let c = repo.resolve_commit(&rev)?;
@@ -2637,6 +2762,15 @@ fn main() -> Result<()> {
                 println!("attestations ({}):", c.provenance.attestations.len());
                 for a in &c.provenance.attestations {
                     println!("  - {:?} [{:?}] {} — {}", a.kind, a.status, a.signer_id, a.summary);
+                    if a.kind == AttestationKind::Sonarqube {
+                        println!(
+                            "      metrics: bugs={} vulns={} hotspots={} coverage={:.1}% dup={:.1}%",
+                            a.bugs, a.vulnerabilities, a.hotspots, a.coverage, a.duplication
+                        );
+                    }
+                    if let Some(ref rh) = a.report_hash {
+                        println!("      report CAS: {}", &rh[..16.min(rh.len())]);
+                    }
                 }
             }
             println!("tree entries ({}):", c.tree.len());
