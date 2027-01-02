@@ -312,7 +312,37 @@ sudo cscli hub update && sudo cscli hub upgrade && sudo systemctl reload crowdse
 
 Never commit CrowdSec enrollment keys or bouncer API tokens into Vrai. See the full root \`install.md\` for acquisition YAML (\`/etc/crowdsec/acquis.d/vrai-sonarqube.yaml\`), Console enrollment, and uninstall steps.
 
-## 8. Troubleshooting
+## 8. HTTPS Access with ngrok (Ubuntu VM)
+
+Expose the local Vrai web app (\`:3000\`) or SonarQube (\`:9000\`) over HTTPS without opening inbound firewall ports:
+
+\`\`\`bash
+# Install ngrok on Ubuntu
+curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc \\
+  | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
+echo "deb https://ngrok-agent.s3.amazonaws.com buster main" \\
+  | sudo tee /etc/apt/sources.list.d/ngrok.list >/dev/null
+sudo apt update && sudo apt install -y ngrok
+
+# Save authtoken outside any Vrai repo (~/.config/ngrok/ngrok.yml)
+export NGROK_AUTHTOKEN="your_ngrok_authtoken_here"
+ngrok config add-authtoken "$NGROK_AUTHTOKEN"
+chmod 600 ~/.config/ngrok/ngrok.yml
+
+# HTTPS tunnel to Vrai web app (rewrite Host header for Vite)
+ngrok http --host-header=rewrite 127.0.0.1:3000
+
+# Optional: protect with Basic Auth or use your reserved domain
+ngrok http --url=your-subdomain.ngrok-free.app --host-header=rewrite \\
+  --basic-auth="vrai:change-this-strong-password" 127.0.0.1:3000
+
+# HTTPS tunnel to local SonarQube (:9000)
+ngrok http 127.0.0.1:9000
+\`\`\`
+
+Inspect live traffic at \`http://127.0.0.1:4040\` or query active HTTPS URLs with \`curl -s http://127.0.0.1:4040/api/tunnels\`. Never commit \`NGROK_AUTHTOKEN\` or \`ngrok.yml\` into Vrai. See root \`install.md\` for multi-tunnel \`ngrok.yml\`, \`systemd\` service setup, and CrowdSec interaction notes.
+
+## 9. Troubleshooting
 
 - **Missing linker \`cc\`**: Install \`build-essential\` (Debian/Ubuntu) or \`gcc\` (Fedora/Arch).
 - **\`zstd\` compile error**: Install \`pkg-config\` and \`libzstd-dev\`.
@@ -320,6 +350,8 @@ Never commit CrowdSec enrollment keys or bouncer API tokens into Vrai. See the f
 - **SonarQube exits on Linux**: Check \`vm.max_map_count\` (\`sudo sysctl -w vm.max_map_count=262144\`) if Elasticsearch bootstrap fails.
 - **CrowdSec bouncer not blocking**: Check \`sudo cscli bouncers list\` and \`sudo journalctl -u crowdsec-firewall-bouncer -n 50\`.
 - **Self-banned by CrowdSec**: Unban via \`sudo cscli decisions delete --ip <YOUR_IP>\` and add it to \`/etc/crowdsec/parsers/s02-enrich/vrai-whitelist.yaml\`.
+- **Vite \`Blocked request. This host is not allowed\` over ngrok**: Pass \`--host-header=rewrite\` (or set \`host_header: rewrite\` in \`~/.config/ngrok/ngrok.yml\`).
+- **\`ERR_NGROK_108\` (multiple ngrok sessions)**: Combine tunnels in \`~/.config/ngrok/ngrok.yml\` and run \`ngrok start --all\`.
 - **\`npm error code ERESOLVE\` (esbuild / vite)**: Ensure \`package.json\` uses \`"esbuild": "^0.28.0"\` (matching \`vite@8.4.6\` and \`tsx@4.21.0\`), or on an older copy run \`npm install --legacy-peer-deps\`.
 `,
   },

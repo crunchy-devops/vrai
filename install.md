@@ -345,6 +345,122 @@ sudo apt remove --purge -y crowdsec-firewall-bouncer-nftables crowdsec
 sudo rm -rf /etc/crowdsec /var/lib/crowdsec
 ```
 
+## 9. HTTPS Access with ngrok (Ubuntu Testing VM)
+
+When testing the Vrai web console (`:3000`) or local SonarQube (`:9000`) on an Ubuntu VM without configuring a domain, TLS certificates, or opening router/firewall ports, **ngrok** creates an outbound TLS tunnel with an automatic `https://` endpoint.
+
+### 9.1 Install ngrok on Ubuntu
+
+```bash
+curl -sSL https://ngrok-agent.s3.amazonaws.com/ngrok.asc \
+  | sudo tee /etc/apt/trusted.gpg.d/ngrok.asc >/dev/null
+echo "deb https://ngrok-agent.s3.amazonaws.com buster main" \
+  | sudo tee /etc/apt/sources.list.d/ngrok.list >/dev/null
+sudo apt update
+sudo apt install -y ngrok
+ngrok version
+```
+
+### 9.2 Configure Your Authtoken Safely
+
+Copy your authtoken from the [ngrok Dashboard](https://dashboard.ngrok.com/get-started/your-authtoken) and save it in your user config (`~/.config/ngrok/ngrok.yml`)—never commit it inside a Vrai repository:
+
+```bash
+export NGROK_AUTHTOKEN="your_ngrok_authtoken_here"
+ngrok config add-authtoken "$NGROK_AUTHTOKEN"
+chmod 600 ~/.config/ngrok/ngrok.yml
+```
+
+### 9.3 Start an Instant HTTPS Tunnel
+
+**Expose the Vrai web console (`http://127.0.0.1:3000`):**
+
+```bash
+# Rewrite the Host header so Vite accepts requests coming through the ngrok HTTPS URL
+ngrok http --host-header=rewrite 127.0.0.1:3000
+```
+
+**Expose local SonarQube (`http://127.0.0.1:9000`):**
+
+```bash
+ngrok http 127.0.0.1:9000
+```
+
+**Use your static ngrok domain (free tier includes one reserved domain):**
+
+```bash
+ngrok http --url=your-subdomain.ngrok-free.app --host-header=rewrite 127.0.0.1:3000
+```
+
+ngrok prints the live `https://...` forwarding URL in the terminal and exposes a local request inspector at `http://127.0.0.1:4040`.
+
+### 9.4 Multi-Tunnel Config (Vrai Web + SonarQube Together)
+
+Free ngrok accounts allow one running agent session, so define multiple tunnels inside `~/.config/ngrok/ngrok.yml` and start them together:
+
+```bash
+cat >> ~/.config/ngrok/ngrok.yml <<'EOF'
+
+tunnels:
+  vrai-web:
+    proto: http
+    addr: 127.0.0.1:3000
+    host_header: rewrite
+    # Optional: pin your reserved static domain
+    # domain: your-subdomain.ngrok-free.app
+  sonarqube:
+    proto: http
+    addr: 127.0.0.1:9000
+EOF
+```
+
+Start all configured tunnels (or a single named tunnel):
+
+```bash
+ngrok start --all
+# Or only one tunnel:
+ngrok start vrai-web
+```
+
+Retrieve the active HTTPS URLs programmatically from the local ngrok API:
+
+```bash
+curl -s http://127.0.0.1:4040/api/tunnels | grep -o '"public_url":"https://[^"]*"'
+```
+
+### 9.5 Access Control & Security Notes
+
+- **Protect exposed endpoints**: Add authentication when exposing dev tools over the internet, for example:
+  ```bash
+  ngrok http --host-header=rewrite --basic-auth="vrai:change-this-strong-password" 127.0.0.1:3000
+  ```
+  Or attach an ngrok Traffic Policy (`--traffic-policy-file`) to enforce OAuth or IP allowlists (`restrict-ips`) at the ngrok edge.
+- **Keep local services bound to loopback**: Bind Vite and SonarQube to `127.0.0.1` so they are unreachable directly from public interfaces.
+- **Interaction with CrowdSec**: Because ngrok forwards traffic through the local agent from `127.0.0.1`, the host-level `crowdsec-firewall-bouncer` will not block remote client IPs traversing an ngrok tunnel. Restrict remote callers with ngrok Basic Auth / OAuth / IP Traffic Policy, and close the tunnel when testing finishes.
+- **Never commit secrets**: Keep `~/.config/ngrok/ngrok.yml` outside any Vrai repo and never hardcode `NGROK_AUTHTOKEN` in scripts or tracked configs.
+
+### 9.6 Optional: Run ngrok as a Background `systemd` Service
+
+```bash
+# Register and start the systemd unit using your config
+sudo ngrok service install --config "$HOME/.config/ngrok/ngrok.yml"
+sudo ngrok service start
+
+# Manage lifecycle & inspect logs
+sudo systemctl status ngrok --no-pager
+sudo journalctl -u ngrok -n 50 --no-pager
+sudo ngrok service stop
+```
+
+### 9.7 Uninstall ngrok (If Needed)
+
+```bash
+sudo ngrok service stop 2>/dev/null || true
+sudo ngrok service uninstall 2>/dev/null || true
+sudo apt remove --purge -y ngrok
+rm -rf ~/.config/ngrok
+```
+
 ## Troubleshooting
 
 - **`error: linker 'cc' not found`**: Install `build-essential` (Debian/Ubuntu) or `gcc` (Fedora/Arch).
@@ -353,4 +469,7 @@ sudo rm -rf /etc/crowdsec /var/lib/crowdsec
 - **SonarQube exits during startup on Linux**: Raise `vm.max_map_count` (`sudo sysctl -w vm.max_map_count=262144`) so Elasticsearch boots cleanly.
 - **CrowdSec bouncer not blocking traffic**: Confirm `sudo cscli bouncers list` shows a valid last-pull timestamp, check `sudo journalctl -u crowdsec-firewall-bouncer -n 50`, and ensure `crowdsec-firewall-bouncer-nftables` matches your VM firewall backend.
 - **Accidentally locked out of your own IP by CrowdSec**: From the VM console run `sudo cscli decisions delete --ip <YOUR_IP>` and add it to `/etc/crowdsec/parsers/s02-enrich/vrai-whitelist.yaml`, then `sudo systemctl reload crowdsec`.
+- **Vite shows `Blocked request. This host is not allowed` over ngrok**: Start ngrok with `--host-header=rewrite` (or set `host_header: rewrite` in `~/.config/ngrok/ngrok.yml`).
+- **`ERR_NGROK_108` (simultaneous agent session limit)**: Stop other running ngrok instances and launch both tunnels from one agent via `ngrok start --all`.
+- **SonarQube OAuth/redirect URLs mismatch behind ngrok**: Set **Server base URL** under *Administration → Configuration → General* in SonarQube to your active `https://` ngrok domain.
 - **`npm error code ERESOLVE` (esbuild / vite) when running `npm install`**: Make sure `package.json` has `"esbuild": "^0.28.0"` (matching `vite@8.4.6` and `tsx@4.21.0`), or on an older copy run `npm install --legacy-peer-deps` before `npm run dev`.
