@@ -84,7 +84,7 @@ configs:
                   - "conn.client_ip"
 
         # Require HTTP Basic Auth fetched at runtime from ngrok Vault (never stored in .env or YAML).
-        # Double $$ escapes Compose interpolation so ngrok receives literal ${secrets.get(...)}.
+        # Double dollar sign escapes Compose interpolation for ngrok's runtime secrets macro.
         # Secret value in ngrok Vault must be "username:password" (password 8-128 chars).
         - actions:
             - type: basic-auth

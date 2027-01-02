@@ -77,7 +77,7 @@ const TEST_SCENARIOS: Array<{
   },
   {
     id: 'training',
-    title: '05. Pinerung Zero Trust DAG',
+    title: '05. RungULM Zero Trust DAG',
     detail: 'Training project with policy.toml, Docker SonarQube, UML RAG, and PO gate.',
     commands: [
       'vrai training-demo',

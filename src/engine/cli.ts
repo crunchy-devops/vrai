@@ -562,12 +562,12 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         textLine('  vrai attestations [ref]           Show signed attestations[] chain & distinct role keys'),
         textLine('  vrai attest <role> [--pass|--fail] [ref]   Sign compiler|sonarqube|rag-review|human'),
         textLine('  vrai sonar-scan [ref] [--fail]    Simulate Docker SonarQube scanner (sonarsource/sonar-scanner-cli:5.0.1)'),
-        textLine('  vrai rag-review [ref] [--fail]    Review diff against PO-validated Pinerung UML & patterns'),
+        textLine('  vrai rag-review [ref] [--fail]    Review diff against PO-validated RungULM UML & patterns'),
         textLine('  vrai bookmark [name] [ref]        List or move lightweight bookmark pointers (O(1) ref)'),
         textLine('  vrai workspace [name] [ref]       List or point per-agent ws:<name> sandbox pointer'),
         textLine('  vrai channels                     Show incoming / verified / main gated channel pointers'),
         textLine('  vrai promote <channel> [ref]      Promote node through policy.toml attestation gate'),
-        textLine('  vrai training-demo                Run full Option B Pinerung training-files test'),
+        textLine('  vrai training-demo                Run full Option B RungULM training-files test'),
         textLine(''),
         textLine('Ignore Rules (.vrignore), Secret Blocking & skills.md Governance:', 'blue'),
         textLine('  vrai ignore                       Show .vrignore rules, hard secret denylist & protected paths'),
@@ -1498,7 +1498,7 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
           kindRaw === 'human'
             ? isFail
               ? 'PO rejected change pending fixes'
-              : 'PO final approval after SonarQube OK + Pinerung UML RAG'
+              : 'PO final approval after SonarQube OK + RungULM UML RAG'
             : isFail
               ? 'cargo check failed'
               : 'cargo check && cargo test passed (0 warnings)',
@@ -1533,7 +1533,7 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
             `$ docker run --rm --network=vrai-sonar -e SONAR_HOST_URL=http://sonarqube:9000 -v $PWD:/usr/src ${currentState.policy.scannerImage}`,
             'muted'
           ),
-          textLine(`Server: ${currentState.policy.sonarImage} · Project: pinerung-vrai-training`, 'muted'),
+          textLine(`Server: ${currentState.policy.sonarImage} · Project: rungulm-vrai-training`, 'muted'),
           textLine(
             `[${res.attestation.status === 'passed' ? 'QUALITY GATE OK' : 'QUALITY GATE FAILED'}] ${res.attestation.summary}`,
             res.attestation.status === 'passed' ? 'green' : 'red'
@@ -1557,7 +1557,7 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         nextState: res.state,
         lines: [
           promptLine,
-          textLine(`Pinerung UML RAG Review (${currentState.policy.guidelinesSource} · PO + Team validated)`, 'blue'),
+          textLine(`RungULM UML RAG Review (${currentState.policy.guidelinesSource} · PO + Team validated)`, 'blue'),
           textLine(
             `[${res.attestation.status === 'passed' ? 'APPROVED' : 'BLOCKED'}] ${res.attestation.summary}`,
             res.attestation.status === 'passed' ? 'green' : 'red'
@@ -1623,10 +1623,10 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
         nextState: demo.state,
         lines: [
           promptLine,
-          textLine('Option B in Option A — Pinerung Training Project (pinerung-training)', 'bold'),
+          textLine('Option B in Option A — RungULM Training Project (rungulm-training)', 'bold'),
           textLine(`  Docker judge: ${demo.state.policy.sonarImage} + ${demo.state.policy.scannerImage} · UML hash: ${demo.guidelinesHash}`, 'muted'),
           textLine(''),
-          textLine('1. Seeded policy.toml, Docker SonarQube, PO-validated Pinerung UML & 96 KB weights:', 'blue'),
+          textLine('1. Seeded policy.toml, Docker SonarQube, PO-validated RungULM UML & 96 KB weights:', 'blue'),
           textLine(`   ${shortHash(demo.baseCommit.id, 10)}  4/4 distinct attestations (compiler + sonarqube + rag-review + human)`),
           textLine('2. ws:lr-tuner (blocked BEFORE human review by Judge of Law):', 'amber'),
           textLine(`   ${shortHash(demo.wsLrCommit.id, 10)}  SonarQube QG ERROR -> ${demo.lrBlockedReport.reasons.join('; ')}`, 'red'),
@@ -1736,7 +1736,7 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
             'green'
           ),
           textLine(''),
-          textLine('5. Agent edits protected skills/pinerung-coder/skills.md (anti-self-approval gate):', 'blue'),
+          textLine('5. Agent edits protected skills/rungulm-coder/skills.md (anti-self-approval gate):', 'blue'),
           textLine(
             `   ws:trainer-01 (${shortHash(demo.tamperAttemptCommit.id, 10)}) passed compiler + sonarqube + rag-review`,
             'plain'
@@ -1752,7 +1752,7 @@ export function executeCommand(rawInput: string, currentState: VraiRepoState): C
           textLine(''),
           textLine('Try interactively:', 'muted'),
           textLine('  echo "SONAR_TOKEN=squ_secret_99123" > .env     ·   vrai ignore-check target/app.o', 'muted'),
-          textLine('  vrai ignore-check skills/pinerung-coder/skills.md  ·   vrai audit --limit 10', 'muted'),
+          textLine('  vrai ignore-check skills/rungulm-coder/skills.md  ·   vrai audit --limit 10', 'muted'),
         ],
       };
     }

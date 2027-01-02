@@ -10,9 +10,9 @@ export interface SignedAttestation {
   summary: string;
   /** BLAKE3 digest of stored report JSON (SonarQube report / RAG review / build log) */
   reportHash?: string;
-  /** Cited Pinerung UML micro-requirement IDs, design patterns, or SonarQube gate IDs */
+  /** Cited RungULM UML micro-requirement IDs, design patterns, or SonarQube gate IDs */
   ruleRefs?: string[];
-  /** BLAKE3 digest of PO/Team-validated Pinerung UML & design pattern guidelines */
+  /** BLAKE3 digest of PO/Team-validated RungULM UML & design pattern guidelines */
   guidelinesTreeHash?: string;
   /** Structured quality gate metrics (bugs, vulnerabilities, hotspots, coverage, duplication) */
   metrics?: Record<string, string | number>;

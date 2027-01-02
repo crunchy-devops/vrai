@@ -39,7 +39,7 @@ zstd = "0.13"
   {
     path: 'README.md',
     language: 'markdown',
-    summary: 'What Vrai is, Option B multi-attestation architecture, policy.toml gates, Pinerung UML judge-of-law, Docker SonarQube, and training test.',
+    summary: 'What Vrai is, Option B multi-attestation architecture, policy.toml gates, RungULM UML judge-of-law, Docker SonarQube, and training test.',
     content: `# Vrai — VeRsioning AI
 
 **Vrai** (*VeRsioning AI*) is a local-first, cryptographic version control system designed for Linux and built in Rust. It replaces legacy SHA-1 loose-file Git assumptions with a high-concurrency engine built for both solo developers and fleets of AI coding agents.
@@ -62,7 +62,7 @@ Instead of a single mutable verification string, every commit carries a post-com
 | :--- | :--- | :--- |
 | \`compiler\` | \`ci:cargo-runner\` | Deterministic build & test suite pass |
 | \`sonarqube\` | \`scanner:sonarqube-10.6\` | Docker SonarQube quality-gate thresholds + BLAKE3 report hash |
-| \`rag-review\` | \`agent:pinerung-rag-reviewer\` | Validates diff against PO/Team-validated Pinerung UML rules + \`guidelinesTreeHash\` |
+| \`rag-review\` | \`agent:rungulm-rag-reviewer\` | Validates diff against PO/Team-validated RungULM UML rules + \`guidelinesTreeHash\` |
 | \`human\` | \`human:product-owner\` | Final Product Owner sign-off *after* automated judges pass |
 
 **Separation of duties**: each role uses its own distinct Ed25519 signing key (in the browser console, BLAKE3 KDF-derived per-role keys).
@@ -75,7 +75,7 @@ Promotion policy lives in \`policy.toml\`:
 
 **PR, Merge & Conflict Law**: before a human is ever paged to review a PR, merge, or conflict resolution, the **judge of law** is:
 1. **SonarQube quality-gate thresholds** (\`sonarqube:10.6-community\` + \`sonarsource/sonar-scanner-cli:5.0.1\`: \`bugs=0\`, \`vulnerabilities=0\`, \`hotspots=0\`, \`coverage>=80%\`, \`duplication<=3%\`, gate \`OK\`).
-2. **Pinerung UML diagrams & design patterns** (\`docs/pinerung-uml/micro-requirements.uml\` and \`docs/pinerung-uml/patterns.md\`), validated by the **Product Owner and Team**.
+2. **RungULM UML diagrams & design patterns** (\`docs/rungulm-uml/micro-requirements.uml\` and \`docs/rungulm-uml/patterns.md\`), validated by the **Product Owner and Team**.
 
 ## Monolith vs Server Topology
 
@@ -103,11 +103,11 @@ mkdir ~/my-project && cd ~/my-project
 /path/to/vrai fsck
 \`\`\`
 
-## Branchless DAG & Pinerung Training Test
+## Branchless DAG & RungULM Training Test
 
 Vrai avoids heavy Git-style branches that lock the working directory, layering \`change_id\`, bookmarks, per-agent workspaces (\`ws:lr-tuner\`, \`ws:fp8-quant\`), and gated channels (\`incoming\` -> \`verified\` -> \`main\`) over shared FastCDC chunks.
 
-Run the Option B multi-attestation & Pinerung UML training integration test (\`crates/vcs-core/tests/branchless_training.rs\`):
+Run the Option B multi-attestation & RungULM UML training integration test (\`crates/vcs-core/tests/branchless_training.rs\`):
 
 \`\`\`bash
 cargo test --test branchless_training
@@ -117,7 +117,7 @@ cargo test --test branchless_training
 
 - **Layer 1 (Hard Secret Denylist + Content Scan)**: Always blocks \`.env*\`, \`.vrai/**\`, \`*.key\`, \`*.pem\`, credentials, and inline tokens (\`SONAR_TOKEN=squ_...\`, PEM keys, \`AKIA...\`) — cannot be overridden by \`.vrignore\`.
 - **Layer 2 (\`.vrignore\`)**: Skips ephemeral build caches (\`target/\`, \`node_modules/\`, \`*.log\`, \`*.o\`) while keeping versioned binaries (\`training/weights.bin\`) deduplicated via FastCDC + \`zstd\`.
-- **Layer 3 (Protected Governance Paths)**: Edits to \`policy.toml\`, \`.vrignore\`, \`docs/pinerung-uml/**\`, or \`skills/**\` (\`skills/pinerung-coder/skills.md\`) require a signed \`human\` (PO) attestation.
+- **Layer 3 (Protected Governance Paths)**: Edits to \`policy.toml\`, \`.vrignore\`, \`docs/rungulm-uml/**\`, or \`skills/**\` (\`skills/rungulm-coder/skills.md\`) require a signed \`human\` (PO) attestation.
 
 Run the ignore & secret-blocking integration test:
 
@@ -223,9 +223,9 @@ vrai verify @                              # verify Ed25519 signature, tree hash
 vrai attest human @ --status passed -s "PO approved"
 \`\`\`
 
-## 5. Run Pinerung SonarQube Docker Stack
+## 5. Run RungULM SonarQube Docker Stack
 
-The exported workspace includes \`docker-compose.sonarqube.yml\`, \`sonar-project.properties\`, and \`policy.toml\` pinned to Pinerung's container versions:
+The exported workspace includes \`docker-compose.sonarqube.yml\`, \`sonar-project.properties\`, and \`policy.toml\` pinned to RungULM's container versions:
 
 - Server: \`sonarqube:10.6-community\`
 - Scanner: \`sonarsource/sonar-scanner-cli:5.0.1\`
@@ -236,7 +236,7 @@ Start SonarQube:
 docker compose -f docker-compose.sonarqube.yml up -d sonarqube
 \`\`\`
 
-Wait until healthy (\`http://localhost:9000\`), log in (default \`admin\` / \`admin\`), change the password, and create a project token for \`pinerung-vrai-training\`.
+Wait until healthy (\`http://localhost:9000\`), log in (default \`admin\` / \`admin\`), change the password, and create a project token for \`rungulm-vrai-training\`.
 
 Run the scanner:
 
@@ -245,7 +245,7 @@ export SONAR_TOKEN="squ_your_token_here"
 docker compose -f docker-compose.sonarqube.yml --profile scan run --rm sonar-scanner
 \`\`\`
 
-Verify the Pinerung training policy gate test:
+Verify the RungULM training policy gate test:
 
 \`\`\`bash
 cargo test --test branchless_training
@@ -2828,7 +2828,7 @@ fn main() -> Result<()> {
             let default_signer = match k {
                 AttestationKind::Compiler => "ci:cargo-runner",
                 AttestationKind::Sonarqube => "scanner:sonarqube-10.6",
-                AttestationKind::RagReview => "agent:pinerung-rag-reviewer",
+                AttestationKind::RagReview => "agent:rungulm-rag-reviewer",
                 AttestationKind::Human => "human:product-owner",
             };
             let signer_id = signer.as_deref().unwrap_or(default_signer);
@@ -2985,7 +2985,7 @@ fn main() -> Result<()> {
   {
     path: 'crates/vcs-core/tests/branchless_training.rs',
     language: 'rust',
-    summary: 'Integration test verifying Option B attestations[], SonarQube thresholds, Pinerung UML guidelines hash, distinct Ed25519 keys, and gated channel promotion.',
+    summary: 'Integration test verifying Option B attestations[], SonarQube thresholds, RungULM UML guidelines hash, distinct Ed25519 keys, and gated channel promotion.',
     content: `use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
@@ -2999,18 +2999,18 @@ fn temp_repo_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("vrai-{}-{}", label, std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(dir.join("training")).expect("create temp training dir");
-    fs::create_dir_all(dir.join("docs/pinerung-uml")).expect("create temp UML dir");
+    fs::create_dir_all(dir.join("docs/rungulm-uml")).expect("create temp UML dir");
     dir
 }
 
 #[test]
-fn option_b_multi_attestation_pinerung_training_gate() {
+fn option_b_multi_attestation_rungulm_training_gate() {
     let root = temp_repo_dir("option-b-training");
     let repo = VraiRepository::init(&root).expect("init empty vrai repo");
     let policy = PolicyConfig::default();
 
-    // 1. Seed PO-validated Pinerung UML rules + training files + 128 KB synthetic weights
-    fs::write(root.join("docs/pinerung-uml/micro-requirements.uml"), "@startuml\\n' PO + Team validated\\n@enduml\\n").unwrap();
+    // 1. Seed PO-validated RungULM UML rules + training files + 128 KB synthetic weights
+    fs::write(root.join("docs/rungulm-uml/micro-requirements.uml"), "@startuml\\n' PO + Team validated\\n@enduml\\n").unwrap();
     fs::write(root.join("training/config.yaml"), "model: mini-transformer\\nprecision: fp16\\n").unwrap();
     fs::write(root.join("training/train.py"), "def run_epoch(lr):\\n    return {'ok': True, 'lr': lr}\\n").unwrap();
 
@@ -3020,14 +3020,14 @@ fn option_b_multi_attestation_pinerung_training_gate() {
     }
     fs::write(root.join("training/weights.bin"), &weights).unwrap();
 
-    let m_uml = repo.ingest_file("docs/pinerung-uml/micro-requirements.uml").unwrap();
+    let m_uml = repo.ingest_file("docs/rungulm-uml/micro-requirements.uml").unwrap();
     let m_cfg = repo.ingest_file("training/config.yaml").unwrap();
     let m_py = repo.ingest_file("training/train.py").unwrap();
     let m_w = repo.ingest_file("training/weights.bin").unwrap();
     let base_chunks: HashSet<String> = m_w.chunks.iter().map(|c| c.hash.clone()).collect();
 
     let mut base_tree = BTreeMap::new();
-    base_tree.insert("docs/pinerung-uml/micro-requirements.uml".into(), m_uml.manifest_hash.clone());
+    base_tree.insert("docs/rungulm-uml/micro-requirements.uml".into(), m_uml.manifest_hash.clone());
     base_tree.insert("training/config.yaml".into(), m_cfg.manifest_hash);
     base_tree.insert("training/train.py".into(), m_py.manifest_hash);
     base_tree.insert("training/weights.bin".into(), m_w.manifest_hash);
@@ -3051,7 +3051,7 @@ fn option_b_multi_attestation_pinerung_training_gate() {
         .commit_signed(
             "train(fp8): quantize checkpoint",
             "agent:fp8-quant",
-            "quantize weights matching Pinerung UML",
+            "quantize weights matching RungULM UML",
             VerificationStatus::Passed,
             fp8_tree,
         )
@@ -3093,9 +3093,9 @@ fn option_b_multi_attestation_pinerung_training_gate() {
     commit.provenance.attestations.push(rag_key.sign_attestation(
         &commit.tree_hash,
         AttestationKind::RagReview,
-        "agent:pinerung-rag-reviewer",
+        "agent:rungulm-rag-reviewer",
         VerificationStatus::Passed,
-        "Matches PO-validated Pinerung UML",
+        "Matches PO-validated RungULM UML",
         None,
         Some(m_uml.manifest_hash),
         vec!["UML-MR-01".into(), "UML-MR-03".into()],
@@ -3147,7 +3147,7 @@ pub const HARD_SECRET_DENYLIST: &[&str] = &[
 pub const DEFAULT_PROTECTED_PATHS: &[&str] = &[
     "policy.toml",
     ".vrignore",
-    "docs/pinerung-uml/",
+    "docs/rungulm-uml/",
     "skills/",
 ];
 
@@ -3288,12 +3288,12 @@ fn vrignore_secrets_and_skills_governance() {
         IngestionDecision::Allow
     );
     assert_eq!(
-        evaluate_ingestion("skills/pinerung-coder/skills.md", Some("# skills"), vrignore),
+        evaluate_ingestion("skills/rungulm-coder/skills.md", Some("# skills"), vrignore),
         IngestionDecision::Allow
     );
 
     // 5. Governance paths require human PO sign-off when modified
-    assert!(is_protected_governance_path("skills/pinerung-coder/skills.md"));
+    assert!(is_protected_governance_path("skills/rungulm-coder/skills.md"));
     assert!(is_protected_governance_path(".vrignore"));
     assert!(is_protected_governance_path("policy.toml"));
     assert!(!is_protected_governance_path("training/weights.bin"));
@@ -3471,10 +3471,10 @@ __pycache__/
 `,
   },
   {
-    path: 'skills/pinerung-coder/skills.md',
+    path: 'skills/rungulm-coder/skills.md',
     language: 'markdown',
     summary: 'PO/Team-validated agent skill contract tracked in Vrai DAG as a protected governance file.',
-    content: `# Pinerung Agent Skill Contract (skills.md)
+    content: `# RungULM Agent Skill Contract (skills.md)
 
 Validated by: **Product Owner + Team**
 Governance: Protected path — any modification requires a signed \`human\` attestation.
@@ -3482,7 +3482,7 @@ Governance: Protected path — any modification requires a signed \`human\` atte
 ## Mandatory Agent Rules
 1. Never store secrets, API keys, or \`SONAR_TOKEN\` in source code, configs, or commit messages.
 2. Operate only in isolated workspaces (\`ws:<agent>\`); never edit \`policy.toml\`, \`.vrignore\`, or \`skills/**\` to bypass gates.
-3. Preserve \`ObjectStore + DagStore + AuditLog\` trait boundaries (Pinerung \`PATTERN-TRAIT-STORE\`).
+3. Preserve \`ObjectStore + DagStore + AuditLog\` trait boundaries (RungULM \`PATTERN-TRAIT-STORE\`).
 4. Version ML weights (\`training/weights.bin\`) natively via FastCDC; ignore build noise via \`.vrignore\`.
 `,
   },
@@ -3515,18 +3515,18 @@ server_image = "sonarqube:10.6-community"
 scanner_image = "sonarsource/sonar-scanner-cli:5.0.1"
 
 [guidelines]
-source = "docs/pinerung-uml/"
+source = "docs/rungulm-uml/"
 require_po_validated = true
 
 [governance]
 # Edits to protected paths escalate verified to require a human (PO) attestation
-protected_paths = ["policy.toml", ".vrignore", "docs/pinerung-uml/**", "skills/**"]
+protected_paths = ["policy.toml", ".vrignore", "docs/rungulm-uml/**", "skills/**"]
 `,
   },
   {
     path: 'docker-compose.sonarqube.yml',
     language: 'yaml',
-    summary: 'Docker Compose stack for Pinerung SonarQube 10.6-community server and sonar-scanner-cli:5.0.1.',
+    summary: 'Docker Compose stack for RungULM SonarQube 10.6-community server and sonar-scanner-cli:5.0.1.',
     content: `services:
   sonarqube:
     image: sonarqube:10.6-community
@@ -3565,8 +3565,8 @@ volumes:
   {
     path: 'sonar-project.properties',
     language: 'properties',
-    summary: 'SonarQube project key and scan source paths matching Pinerung quality gate setup.',
-    content: `sonar.projectKey=pinerung-vrai-training
+    summary: 'SonarQube project key and scan source paths matching RungULM quality gate setup.',
+    content: `sonar.projectKey=rungulm-vrai-training
 sonar.projectName=Vrai Training & Zero Trust MVP
 sonar.sources=src,crates,training
 sonar.exclusions=target/**,node_modules/**,.vrai/**,**/*.bin
@@ -3575,12 +3575,12 @@ sonar.qualitygate.wait=true
 `,
   },
   {
-    path: 'docs/pinerung-uml/micro-requirements.uml',
+    path: 'docs/rungulm-uml/micro-requirements.uml',
     language: 'uml',
-    summary: 'PO & Team validated Pinerung UML micro-requirements flow for RAG reviewer attestations.',
+    summary: 'PO & Team validated RungULM UML micro-requirements flow for RAG reviewer attestations.',
     content: `@startuml
-' validated_by: Product Owner + Team (Pinerung micro-requirements v1.2)
-title Pinerung Micro-Requirements & Zero Trust Gate Flow
+' validated_by: Product Owner + Team (RungULM micro-requirements v1.2)
+title RungULM Micro-Requirements & Zero Trust Gate Flow
 
 actor "AI Coding Agent" as Agent
 participant "Vrai DAG\\n(incoming)" as DAG
@@ -3603,10 +3603,10 @@ PO --> DAG : MR-04 sign attestation[human] -> promote main
 `,
   },
   {
-    path: 'docs/pinerung-uml/patterns.md',
+    path: 'docs/rungulm-uml/patterns.md',
     language: 'markdown',
-    summary: 'PO & Team validated Pinerung design patterns referenced by RAG review attestations.',
-    content: `# Pinerung Validated Design Patterns & RAG Rules
+    summary: 'PO & Team validated RungULM design patterns referenced by RAG review attestations.',
+    content: `# RungULM Validated Design Patterns & RAG Rules
 
 Validated by: **Product Owner + Team**
 

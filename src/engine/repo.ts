@@ -49,7 +49,7 @@ export const HARD_SECRET_DENYLIST: string[] = [
 export const DEFAULT_PROTECTED_PATHS: string[] = [
   'policy.toml',
   '.vrignore',
-  'docs/pinerung-uml/**',
+  'docs/rungulm-uml/**',
   'skills/**',
 ];
 
@@ -70,7 +70,7 @@ __pycache__/
 .DS_Store
 `;
 
-export const PINERUNG_SKILLS_MD = `# Pinerung Agent Skill Contract (skills.md)
+export const RUNGULM_SKILLS_MD = `# RungULM Agent Skill Contract (skills.md)
 
 Validated by: **Product Owner + Team**
 Governance: Protected path — any change requires a signed \`human\` attestation.
@@ -78,7 +78,7 @@ Governance: Protected path — any change requires a signed \`human\` attestatio
 ## Mandatory Agent Rules
 1. Never store secrets, API keys, or \`SONAR_TOKEN\` in source code, configs, or commit messages.
 2. Operate only in isolated workspaces (\`ws:<agent>\`); never mutate \`policy.toml\`, \`.vrignore\`, or \`skills/**\` to bypass gates.
-3. Preserve \`ObjectStore + DagStore + AuditLog\` trait boundaries (Pinerung \`PATTERN-TRAIT-STORE\`).
+3. Preserve \`ObjectStore + DagStore + AuditLog\` trait boundaries (RungULM \`PATTERN-TRAIT-STORE\`).
 4. Version ML weights (\`training/weights.bin\`) natively through FastCDC; ignore build noise via \`.vrignore\`.
 `;
 
@@ -95,7 +95,7 @@ export const DEFAULT_POLICY_CONFIG: PolicyConfig = {
     maxDuplication: 3.0,
     qualityGate: 'OK',
   },
-  guidelinesSource: 'docs/pinerung-uml/',
+  guidelinesSource: 'docs/rungulm-uml/',
   requirePoValidated: true,
   sonarImage: 'sonarqube:10.6-community',
   scannerImage: 'sonarsource/sonar-scanner-cli:5.0.1',
@@ -103,7 +103,7 @@ export const DEFAULT_POLICY_CONFIG: PolicyConfig = {
 };
 
 export const POLICY_TOML_TEXT = `# Vrai Zero Trust Promotion Policy (Option B model inside Option A solo footprint)
-# Judge of law before human review: SonarQube thresholds + Pinerung PO-validated UML patterns.
+# Judge of law before human review: SonarQube thresholds + RungULM PO-validated UML patterns.
 
 [gates.incoming]
 required = []
@@ -129,15 +129,15 @@ server_image = "sonarqube:10.6-community"
 scanner_image = "sonarsource/sonar-scanner-cli:5.0.1"
 
 [guidelines]
-source = "docs/pinerung-uml/"
+source = "docs/rungulm-uml/"
 require_po_validated = true
 
 [governance]
 # Changes to any protected path force a human (PO) attestation even on verified
-protected_paths = ["policy.toml", ".vrignore", "docs/pinerung-uml/**", "skills/**"]
+protected_paths = ["policy.toml", ".vrignore", "docs/rungulm-uml/**", "skills/**"]
 `;
 
-export const SONAR_PROJECT_PROPERTIES = `sonar.projectKey=pinerung-vrai-training
+export const SONAR_PROJECT_PROPERTIES = `sonar.projectKey=rungulm-vrai-training
 sonar.projectName=Vrai Training & Zero Trust MVP
 sonar.sources=src,training
 sonar.exclusions=target/**,node_modules/**,.vrai/**,**/*.bin
@@ -180,9 +180,9 @@ volumes:
   sonarqube_logs:
 `;
 
-export const PINERUNG_UML_MICRO_REQ = `@startuml
-' validated_by: Product Owner + Team (Pinerung micro-requirements v1.2)
-title Pinerung Micro-Requirements & Zero Trust Gate Flow
+export const RUNGULM_UML_MICRO_REQ = `@startuml
+' validated_by: Product Owner + Team (RungULM micro-requirements v1.2)
+title RungULM Micro-Requirements & Zero Trust Gate Flow
 
 actor "AI Coding Agent" as Agent
 participant "Vrai DAG\\n(incoming)" as DAG
@@ -204,7 +204,7 @@ PO --> DAG : MR-04 sign attestation[human] -> promote main
 @enduml
 `;
 
-export const PINERUNG_PATTERNS_MD = `# Pinerung Validated Design Patterns & RAG Rules
+export const RUNGULM_PATTERNS_MD = `# RungULM Validated Design Patterns & RAG Rules
 
 Validated by: **Product Owner + Team**
 
@@ -508,7 +508,7 @@ function buildSignedProvenance(
 const DEFAULT_SIGNER_BY_ROLE: Record<AttestationKind, string> = {
   compiler: 'ci:cargo-runner',
   sonarqube: 'scanner:sonarqube-10.6',
-  'rag-review': 'agent:pinerung-rag-reviewer',
+  'rag-review': 'agent:rungulm-rag-reviewer',
   human: 'human:product-owner',
 };
 
@@ -582,7 +582,7 @@ export function verifyAttestation(
   return blake3KeyedHex(canonical, roleKey) === att.signature;
 }
 
-/** Computes a deterministic BLAKE3 digest of PO-validated Pinerung UML & design guidelines in a commit tree */
+/** Computes a deterministic BLAKE3 digest of PO-validated RungULM UML & design guidelines in a commit tree */
 export function computeGuidelinesTreeHash(state: VraiRepoState, commit?: DagCommit): string {
   const prefix = state.policy.guidelinesSource;
   if (commit) {
@@ -593,7 +593,7 @@ export function computeGuidelinesTreeHash(state: VraiRepoState, commit?: DagComm
       .join('\n');
     if (matched) return blake3Hex(`guidelines\n${matched}`).slice(0, 16);
   }
-  return blake3Hex(`${PINERUNG_UML_MICRO_REQ}\n---\n${PINERUNG_PATTERNS_MD}`).slice(0, 16);
+  return blake3Hex(`${RUNGULM_UML_MICRO_REQ}\n---\n${RUNGULM_PATTERNS_MD}`).slice(0, 16);
 }
 
 function computeCommitId(
@@ -1862,7 +1862,7 @@ export function attachAttestation(
   return { state, commit: target, attestation };
 }
 
-/** Simulates running Pinerung's Docker SonarQube scanner (sonarsource/sonar-scanner-cli:5.0.1) and storing the signed report */
+/** Simulates running RungULM's Docker SonarQube scanner (sonarsource/sonar-scanner-cli:5.0.1) and storing the signed report */
 export function runSonarDockerScan(
   prevState: VraiRepoState,
   ref = '@',
@@ -1892,7 +1892,7 @@ export function runSonarDockerScan(
     reportJson: {
       serverImage: prevState.policy.sonarImage,
       scannerImage: prevState.policy.scannerImage,
-      projectKey: 'pinerung-vrai-training',
+      projectKey: 'rungulm-vrai-training',
       metrics,
       thresholds: th,
       status: passed ? 'OK' : 'ERROR',
@@ -1900,7 +1900,7 @@ export function runSonarDockerScan(
   });
 }
 
-/** Runs the dedicated RAG Reviewer attestation against PO/Team-validated Pinerung UML & design patterns */
+/** Runs the dedicated RAG Reviewer attestation against PO/Team-validated RungULM UML & design patterns */
 export function runRagUmlReview(
   prevState: VraiRepoState,
   ref = '@',
@@ -1913,10 +1913,10 @@ export function runRagUmlReview(
   return attachAttestation(prevState, ref, {
     kind: 'rag-review',
     status: forceFail ? 'failed' : 'passed',
-    signerId: 'agent:pinerung-rag-reviewer',
+    signerId: 'agent:rungulm-rag-reviewer',
     summary: forceFail
-      ? 'Blocked: diff violates PO-validated Pinerung UML-MR-02 & trait boundary'
-      : 'Approved against PO/Team-validated Pinerung UML & design patterns',
+      ? 'Blocked: diff violates PO-validated RungULM UML-MR-02 & trait boundary'
+      : 'Approved against PO/Team-validated RungULM UML & design patterns',
     includeGuidelinesHash: true,
     ruleRefs: rules,
     reportJson: {
@@ -1980,14 +1980,14 @@ export interface TrainingDemoResult {
 
 /**
  * Builds the full Option B inside Option A branchless ML training-files project:
- * 1. Empty repo bootstrap (0 branches) + policy.toml + Docker SonarQube + Pinerung PO UML docs
+ * 1. Empty repo bootstrap (0 branches) + policy.toml + Docker SonarQube + RungULM PO UML docs
  * 2. Ingests training/{config.yaml,dataset_manifest.json,train.py,weights.bin}
  * 3. ws:lr-tuner fails Docker SonarQube threshold (bugs=2, cov=61.2%) -> BLOCKED before human review!
- * 4. ws:fp8-quant passes compiler + Docker SonarQube + Pinerung UML RAG -> promoted to `verified`
+ * 4. ws:fp8-quant passes compiler + Docker SonarQube + RungULM UML RAG -> promoted to `verified`
  * 5. `main` BLOCKED until PO signs `human` attestation -> then promoted cleanly to `main`!
  */
 export function runBranchlessTrainingDemo(): TrainingDemoResult {
-  const state = createEmptyRepo('pinerung-training');
+  const state = createEmptyRepo('rungulm-training');
   const tBase = nowIso(-1000 * 60 * 14);
   const tLr = nowIso(-1000 * 60 * 9);
   const tFp8 = nowIso(-1000 * 60 * 4);
@@ -2001,7 +2001,7 @@ dataset_manifest: training/dataset_manifest.json
 `;
   const datasetManifest = JSON.stringify(
     {
-      name: 'pinerung-eval-corpus-v1',
+      name: 'rungulm-eval-corpus-v1',
       shards: 4,
       samples: 48200,
       validated_by: 'Product Owner + Team',
@@ -2009,7 +2009,7 @@ dataset_manifest: training/dataset_manifest.json
     null,
     2
   );
-  const trainPy = `"""Minimal training loop validated against Pinerung UML rules."""
+  const trainPy = `"""Minimal training loop validated against RungULM UML rules."""
 import json, pathlib
 
 def run_epoch(cfg: dict, epoch: int) -> dict:
@@ -2021,7 +2021,7 @@ if __name__ == "__main__":
     print(f"training on {manifest['samples']} samples")
 `;
 
-  const baseWeights = generateSyntheticBinary(96 * 1024, 'pinerung-weights-base-v1');
+  const baseWeights = generateSyntheticBinary(96 * 1024, 'rungulm-weights-base-v1');
   const rootCommit = state.commits[state.headCommitId];
   const baseTree: Record<string, string> = {};
 
@@ -2029,8 +2029,8 @@ if __name__ == "__main__":
     { path: 'policy.toml', bytes: textToBytes(POLICY_TOML_TEXT), mode: 'text' },
     { path: 'sonar-project.properties', bytes: textToBytes(SONAR_PROJECT_PROPERTIES), mode: 'text' },
     { path: 'docker-compose.sonarqube.yml', bytes: textToBytes(DOCKER_COMPOSE_SONARQUBE), mode: 'text' },
-    { path: 'docs/pinerung-uml/micro-requirements.uml', bytes: textToBytes(PINERUNG_UML_MICRO_REQ), mode: 'text' },
-    { path: 'docs/pinerung-uml/patterns.md', bytes: textToBytes(PINERUNG_PATTERNS_MD), mode: 'text' },
+    { path: 'docs/rungulm-uml/micro-requirements.uml', bytes: textToBytes(RUNGULM_UML_MICRO_REQ), mode: 'text' },
+    { path: 'docs/rungulm-uml/patterns.md', bytes: textToBytes(RUNGULM_PATTERNS_MD), mode: 'text' },
     { path: 'training/config.yaml', bytes: textToBytes(trainConfig), mode: 'text' },
     { path: 'training/dataset_manifest.json', bytes: textToBytes(datasetManifest), mode: 'text' },
     { path: 'training/train.py', bytes: textToBytes(trainPy), mode: 'text' },
@@ -2046,11 +2046,11 @@ if __name__ == "__main__":
     parents: [rootCommit.id],
     tree: baseTree,
     author: 'dev@linux',
-    message: 'init(training): policy.toml, Docker SonarQube, Pinerung UML, and 96 KB weights',
+    message: 'init(training): policy.toml, Docker SonarQube, RungULM UML, and 96 KB weights',
     anonymous: false,
     agentId: 'human:dev',
-    promptHash: blake3Hex('bootstrap Pinerung branchless training project').slice(0, 16),
-    toolTrace: ['vrai.ingest(policy.toml,docs/pinerung-uml/*,training/*)', 'pytest(smoke)'],
+    promptHash: blake3Hex('bootstrap RungULM branchless training project').slice(0, 16),
+    toolTrace: ['vrai.ingest(policy.toml,docs/rungulm-uml/*,training/*)', 'pytest(smoke)'],
     verification: 'passed',
     compilerOutput: 'eval harness: baseline loss 0.78 (passed)',
     timestamp: tBase,
@@ -2077,7 +2077,7 @@ if __name__ == "__main__":
     buildSignedAttestation(state, baseCommit.treeHash, {
       kind: 'rag-review',
       status: 'passed',
-      summary: 'Matches PO-validated Pinerung UML-MR-01..03',
+      summary: 'Matches PO-validated RungULM UML-MR-01..03',
       guidelinesTreeHash: guidelinesHash,
       ruleRefs: ['UML-MR-01', 'UML-MR-02', 'UML-MR-03'],
       timestamp: tBase,
@@ -2134,7 +2134,7 @@ if __name__ == "__main__":
   state.bookmarks['incoming'] = wsLrCommit.id;
   const lrBlockedReport = evaluatePolicyGate(state, wsLrCommit, 'verified');
 
-  // Agent 2 workspace (ws:fp8-quant): passes compiler + SonarQube Docker + Pinerung UML RAG -> promoted to verified!
+  // Agent 2 workspace (ws:fp8-quant): passes compiler + SonarQube Docker + RungULM UML RAG -> promoted to verified!
   const fp8Config = trainConfig.replace('precision: fp16', 'precision: fp8');
   const patchedWeights = mutateBinaryBytes(baseWeights, Math.floor(baseWeights.length * 0.55));
   const treeFp8 = { ...baseTree };
@@ -2152,7 +2152,7 @@ if __name__ == "__main__":
     message: 'train(fp8): quantize checkpoint and pass judge-of-law gates',
     anonymous: false,
     agentId: 'agent:fp8-quant',
-    promptHash: blake3Hex('apply fp8 quantization matching Pinerung UML-MR-01..03').slice(0, 16),
+    promptHash: blake3Hex('apply fp8 quantization matching RungULM UML-MR-01..03').slice(0, 16),
     toolTrace: ['fs.patch(training/config.yaml)', 'weights.patch(training/weights.bin)', 'docker.sonar-scanner'],
     verification: 'passed',
     compilerOutput: 'eval harness: accuracy 94.2%, latency -31% (passed)',
@@ -2162,7 +2162,7 @@ if __name__ == "__main__":
   const sonarReportObj = {
     serverImage: state.policy.sonarImage,
     scannerImage: state.policy.scannerImage,
-    projectKey: 'pinerung-vrai-training',
+    projectKey: 'rungulm-vrai-training',
     metrics: { bugs: 0, vulnerabilities: 0, security_hotspots: 0, coverage: 89.4, duplication: 1.2 },
     status: 'OK',
   };
@@ -2193,7 +2193,7 @@ if __name__ == "__main__":
     buildSignedAttestation(state, wsFp8Commit.treeHash, {
       kind: 'rag-review',
       status: 'passed',
-      summary: 'Approved against PO/Team-validated Pinerung UML & design patterns',
+      summary: 'Approved against PO/Team-validated RungULM UML & design patterns',
       guidelinesTreeHash: guidelinesHash,
       ruleRefs: ['UML-MR-01', 'UML-MR-02', 'UML-MR-03', 'PATTERN-TRAIT-STORE', 'PATTERN-CAS-REPORT'],
       timestamp: tFp8,
@@ -2213,7 +2213,7 @@ if __name__ == "__main__":
       kind: 'human',
       signerId: 'human:product-owner',
       status: 'passed',
-      summary: 'PO final approval after SonarQube OK + Pinerung UML RAG pass',
+      summary: 'PO final approval after SonarQube OK + RungULM UML RAG pass',
       timestamp: nowIso(),
     })
   );
@@ -2307,7 +2307,7 @@ export function scanContentForSecrets(content: string): { found: boolean; rule?:
   return { found: false };
 }
 
-/** Checks whether a path is a protected governance file (policy.toml, .vrignore, docs/pinerung-uml/**, skills/**) */
+/** Checks whether a path is a protected governance file (policy.toml, .vrignore, docs/rungulm-uml/**, skills/**) */
 export function isProtectedGovernancePath(state: VraiRepoState, filePath: string): boolean {
   const rules = state.policy.protectedPaths ?? DEFAULT_PROTECTED_PATHS;
   return rules.some((p) => matchVraiPattern(filePath, p));
@@ -2412,27 +2412,27 @@ export interface IgnoreTrainingDemoResult {
  *  2) Built-in hard secret denylist (.env, .vrai/signing.key, certs/tls.pem -> blocked)
  *  3) Inline secret content scanner (leaked SONAR_TOKEN inside training/train.py -> blocked)
  *  4) Large binary model weights (training/weights.bin -> allowed & FastCDC deduplicated)
- *  5) Protected governance paths (skills/pinerung-coder/skills.md + .vrignore -> requires PO human sign-off)
+ *  5) Protected governance paths (skills/rungulm-coder/skills.md + .vrignore -> requires PO human sign-off)
  */
 export function runIgnoreTrainingDemo(): IgnoreTrainingDemoResult {
-  const empty = createEmptyRepo('pinerung-ignore-demo');
+  const empty = createEmptyRepo('rungulm-ignore-demo');
   const state = cloneState(empty);
   const rootId = state.headCommitId;
 
   const tBase = new Date(Date.now() - 1000 * 60 * 12).toISOString();
   const tAttempt = new Date(Date.now() - 1000 * 60 * 4).toISOString();
 
-  const trainConfig = `model: pinerung-mini-v2\nprecision: fp16\nbatch_size: 32\n`;
+  const trainConfig = `model: rungulm-mini-v2\nprecision: fp16\nbatch_size: 32\n`;
   const trainScript = `def run_epoch(cfg):\n    return {"loss": 0.42, "precision": cfg["precision"]}\n`;
-  const baseWeights = generateSyntheticBinary(128 * 1024, 'pinerung-ignore-weights');
+  const baseWeights = generateSyntheticBinary(128 * 1024, 'rungulm-ignore-weights');
 
   const baseTree: Record<string, string> = {};
   const seedTextFiles: Array<[string, string]> = [
     ['.vrignore', DEFAULT_VRIGNORE_TEXT],
     ['policy.toml', POLICY_TOML_TEXT],
-    ['docs/pinerung-uml/micro-requirements.uml', PINERUNG_UML_MICRO_REQ],
-    ['docs/pinerung-uml/patterns.md', PINERUNG_PATTERNS_MD],
-    ['skills/pinerung-coder/skills.md', PINERUNG_SKILLS_MD],
+    ['docs/rungulm-uml/micro-requirements.uml', RUNGULM_UML_MICRO_REQ],
+    ['docs/rungulm-uml/patterns.md', RUNGULM_PATTERNS_MD],
+    ['skills/rungulm-coder/skills.md', RUNGULM_SKILLS_MD],
     ['training/config.yaml', trainConfig],
     ['training/train.py', trainScript],
   ];
@@ -2459,7 +2459,7 @@ export function runIgnoreTrainingDemo(): IgnoreTrainingDemoResult {
   });
 
   const guidelinesHash = computeGuidelinesTreeHash(state, baseCommit);
-  const skillsHash = blake3Hex(`skills/pinerung-coder/skills.md=${baseTree['skills/pinerung-coder/skills.md']}`).slice(0, 16);
+  const skillsHash = blake3Hex(`skills/rungulm-coder/skills.md=${baseTree['skills/rungulm-coder/skills.md']}`).slice(0, 16);
 
   baseCommit.provenance.attestations = [
     buildSignedAttestation(state, baseCommit.treeHash, {
@@ -2544,22 +2544,22 @@ export function runIgnoreTrainingDemo(): IgnoreTrainingDemoResult {
   const ingW2 = ingestBytes(state, 'training/weights.bin', patchedWeights, 'binary', tAttempt, priorW);
   state.lastChunkDiff = ingW2.stats;
 
-  const weakenedSkills = `${PINERUNG_SKILLS_MD}\n# agent attempt: relax SonarQube coverage gate to 50%\n`;
-  const ingWeakSkills = ingestBytes(state, 'skills/pinerung-coder/skills.md', textToBytes(weakenedSkills), 'text', tAttempt);
+  const weakenedSkills = `${RUNGULM_SKILLS_MD}\n# agent attempt: relax SonarQube coverage gate to 50%\n`;
+  const ingWeakSkills = ingestBytes(state, 'skills/rungulm-coder/skills.md', textToBytes(weakenedSkills), 'text', tAttempt);
 
   const attemptTree = { ...baseTree };
   attemptTree['training/weights.bin'] = ingW2.manifest.manifestHash;
-  attemptTree['skills/pinerung-coder/skills.md'] = ingWeakSkills.manifest.manifestHash;
+  attemptTree['skills/rungulm-coder/skills.md'] = ingWeakSkills.manifest.manifestHash;
 
   const tamperAttemptCommit = createAndStoreCommit(state, {
     parents: [baseCommit.id],
     tree: attemptTree,
     author: 'agent:trainer-01',
-    message: 'exp(agent): patch weights + edit skills/pinerung-coder/skills.md',
+    message: 'exp(agent): patch weights + edit skills/rungulm-coder/skills.md',
     anonymous: false,
     agentId: 'agent:trainer-01',
     promptHash: blake3Hex('optimize training weights and tweak skills.md').slice(0, 16),
-    toolTrace: ['weights.patch(training/weights.bin)', 'fs.patch(skills/pinerung-coder/skills.md)'],
+    toolTrace: ['weights.patch(training/weights.bin)', 'fs.patch(skills/rungulm-coder/skills.md)'],
     verification: 'passed',
     compilerOutput: 'unit tests ok',
     timestamp: tAttempt,
@@ -2614,7 +2614,7 @@ export function runIgnoreTrainingDemo(): IgnoreTrainingDemoResult {
     makeAudit(
       'verify',
       'policy-gate',
-      `Blocked ws:trainer-01 from verified: protected file "skills/pinerung-coder/skills.md" edited — requires human (PO) attestation`,
+      `Blocked ws:trainer-01 from verified: protected file "skills/rungulm-coder/skills.md" edited — requires human (PO) attestation`,
       'warn',
       tamperAttemptCommit.id,
       tAttempt

@@ -38,7 +38,7 @@ In Rust, a **crate** is simply a software package or project. You export the Vra
      Then open `http://localhost:3000` in your browser.
 2. **Download the crate**:
    - Click the green **Download Crate** button in the top-right corner of the header bar (or click the download icon inside the **Rust Crate** tab).
-   - Your browser will save **`vrai-rust-mvp.zip`**, which contains the Rust source code (`crates/vcs-core`, `crates/vrai-cli`), tests, `policy.toml`, Docker SonarQube files, and Pinerung UML rules.
+   - Your browser will save **`vrai-rust-mvp.zip`**, which contains the Rust source code (`crates/vcs-core`, `crates/vrai-cli`), tests, `policy.toml`, Docker SonarQube files, and RungULM UML rules.
 
 Unpack the zip file and run the test suite:
 
@@ -140,13 +140,13 @@ vrai audit --limit 10
 vrai fsck
 ```
 
-## 6. Run Pinerung SonarQube Docker Stack (Judge of Law)
+## 6. Run RungULM SonarQube Docker Stack (Judge of Law)
 
-The exported `vrai-rust-mvp.zip` workspace ships with the exact Docker container versions used in the Pinerung project:
+The exported `vrai-rust-mvp.zip` workspace ships with the exact Docker container versions used in the RungULM project:
 
 - **Server**: `sonarqube:10.6-community`
 - **Scanner**: `sonarsource/sonar-scanner-cli:5.0.1`
-- **Config files**: `docker-compose.sonarqube.yml`, `sonar-project.properties`, `policy.toml`, and `docs/pinerung-uml/`
+- **Config files**: `docker-compose.sonarqube.yml`, `sonar-project.properties`, `policy.toml`, and `docs/rungulm-uml/`
 
 Start the local SonarQube server:
 
@@ -154,7 +154,7 @@ Start the local SonarQube server:
 docker compose -f docker-compose.sonarqube.yml up -d sonarqube
 ```
 
-Wait for the health check to pass, open `http://localhost:9000`, sign in with default credentials (`admin` / `admin`), set a new password, and generate a project token for `pinerung-vrai-training`.
+Wait for the health check to pass, open `http://localhost:9000`, sign in with default credentials (`admin` / `admin`), set a new password, and generate a project token for `rungulm-vrai-training`.
 
 Run the containerized scanner against your repository:
 
@@ -175,7 +175,7 @@ This verifies:
 - FastCDC chunk reuse across `training/weights.bin` variants
 - Distinct Ed25519 keys per role (`compiler`, `sonarqube`, `rag-review`, `human`)
 - Blocking `verified` on a failing SonarQube gate before human review
-- Blocking `main` until PO-validated Pinerung UML review and final `human` attestation are attached
+- Blocking `main` until PO-validated RungULM UML review and final `human` attestation are attached
 
 ## 7. Quick Rebuild After `git pull`, Updating, or Uninstalling
 
