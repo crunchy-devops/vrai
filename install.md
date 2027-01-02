@@ -472,15 +472,15 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Open `http://127.0.0.1:3000` (or verify health with `curl -sf http://127.0.0.1:3000/healthz`).
+Open `http://127.0.0.1:8080` (or verify health with `curl -sf http://127.0.0.1:8080/healthz`).
 
-The container runs as non-root (`nginxinc/nginx-unprivileged:1.27-alpine`) with a read-only root filesystem, dropped Linux capabilities, and `127.0.0.1:3000` binding by default.
+The container runs as non-root (`nginxinc/nginx-unprivileged:1.27-alpine`) with a read-only root filesystem, dropped Linux capabilities, and `127.0.0.1:8080` binding by default.
 
 Optional host/port overrides:
 
 ```bash
 # Listen on a different port
-VRAI_WEB_PORT=8080 docker compose up -d
+VRAI_WEB_PORT=3000 docker compose up -d
 
 # Listen on all LAN interfaces (only recommended behind firewall/CrowdSec)
 VRAI_WEB_BIND=0.0.0.0 docker compose up -d
@@ -502,7 +502,7 @@ docker compose down
 ```bash
 docker build -t vrai-web:local .
 docker run -d --name vrai-web --restart unless-stopped \
-  -p 127.0.0.1:3000:8080 \
+  -p 127.0.0.1:8080:8080 \
   --read-only \
   --tmpfs /tmp:uid=101,gid=101,mode=1777 \
   --tmpfs /var/cache/nginx:uid=101,gid=101,mode=0755 \
@@ -516,7 +516,7 @@ docker run -d --name vrai-web --restart unless-stopped \
 Because nginx serves any `Host` header (unlike Vite's dev server), you can tunnel directly without `--host-header=rewrite`:
 
 ```bash
-ngrok http 127.0.0.1:3000
+ngrok http 127.0.0.1:8080
 ```
 
 > **Note:** The web console persists its simulated repository inside browser `localStorage`, so recreating the container does not require any Docker data volume.

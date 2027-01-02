@@ -6,10 +6,10 @@ services:
     image: vrai-web:local
     container_name: vrai-web
     restart: unless-stopped
-    # Bound to localhost by default for safety (works directly with ngrok or a reverse proxy).
-    # Override with VRAI_WEB_BIND=0.0.0.0 or VRAI_WEB_PORT=8080 if needed.
+    # Bound to localhost:8080 by default for safety (works directly with ngrok or a reverse proxy).
+    # Override with VRAI_WEB_BIND=0.0.0.0 or VRAI_WEB_PORT=3000 if needed.
     ports:
-      - "${VRAI_WEB_BIND:-127.0.0.1}:${VRAI_WEB_PORT:-3000}:8080"
+      - "${VRAI_WEB_BIND:-127.0.0.1}:${VRAI_WEB_PORT:-8080}:8080"
     read_only: true
     tmpfs:
       - /tmp:uid=101,gid=101,mode=1777
