@@ -521,40 +521,22 @@ docker run -d --name vrai-web --restart unless-stopped \
 `docker-compose.yml` includes a companion `ngrok` container (`vrai-ngrok`, pinned to `ngrok/ngrok:3`) that waits for `vrai-web` to pass its health check and forwards your reserved HTTPS domain directly to `http://vrai-web:8080` over the internal Docker network.
 
 The built-in ngrok **Traffic Policy** enforces:
-- **HTTP Basic Auth via ngrok Vault** (`secrets.get('vrai', 'NGROK_BASIC_AUTH')` — encrypted at rest, never stored in `.env` or YAML; value format `username:password`, password 8–128 characters)
-- **Per-IP rate limiting** (`60` requests / `60s` sliding window before auth checks)
+- **Per-IP rate limiting** (`60` requests / `60s` sliding window)
 - **Read-only HTTP methods** (`405` for anything other than `GET`/`HEAD`/`OPTIONS`)
 - **HSTS** (`Strict-Transport-Security`) at the HTTPS edge
 - Optional commented **`restrict-ips`** allowlist block inside `docker-compose.yml`
 
 `nginx.conf` also enforces a strict **Content-Security-Policy** (`script-src 'self'`, `object-src 'none'`, `default-src 'none'`), `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, dotfile blocking, and repeats all security headers in every `location` block so nginx inheritance never drops them.
 
-1. Store `NGROK_BASIC_AUTH` inside **ngrok Vault** (once, via the ngrok Dashboard under *Vaults & Secrets* or via CLI using an API key):
-   ```bash
-   # Create the vault (note the returned vault ID)
-   ngrok api vaults create --name "vrai" --description "Vrai console credentials"
-
-   # Store the Basic Auth pair as "username:password" (password 8-128 chars)
-   export NGROK_VAULT_ID="vault_your_id_here"
-   ngrok api secrets create \
-     --name "NGROK_BASIC_AUTH" \
-     --value "vrai:your_strong_8plus_char_password" \
-     --vault-id "$NGROK_VAULT_ID"
-   ```
-   > If you prefer to keep only the password in the vault, change the credential line in `docker-compose.yml` to `"vrai:$${secrets.get('vrai', 'NGROK_BASIC_AUTH')}"`. Rotating the secret in ngrok Vault takes effect immediately without rebuilding or restarting the container.
-
-2. Create a local `.env` file (already gitignored—never commit `NGROK_AUTHTOKEN`):
+1. Create a local `.env` file (already gitignored—never commit `NGROK_AUTHTOKEN`):
    ```bash
    cp .env.example .env
    # Edit .env and set:
    # NGROK_AUTHTOKEN="your_real_authtoken"
    # NGROK_DOMAIN="your-subdomain.ngrok-free.app"
-   # Optional overrides (defaults shown):
-   # NGROK_VAULT_NAME="vrai"
-   # NGROK_BASIC_AUTH_SECRET="NGROK_BASIC_AUTH"
    chmod 600 .env
    ```
-3. Start both containers together (requires Docker Compose v2.24+ for inline `configs.content`):
+2. Start both containers together (requires Docker Compose v2.24+ for inline `configs.content`):
    ```bash
    docker compose up -d --build
    docker compose logs -f ngrok
