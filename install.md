@@ -467,8 +467,13 @@ The repository includes a multi-stage `Dockerfile`, unprivileged `nginx.conf`, `
 
 ### 10.1 Build and Start with Docker Compose
 
+Copy `.env.example` to `.env` and fill in `NGROK_AUTHTOKEN` and `NGROK_DOMAIN` (or pass `vrai-web` to run only the web interface):
+
 ```bash
+cp .env.example .env && chmod 600 .env
 docker compose up -d --build
+# Or only the web interface (no ngrok):
+# docker compose up -d --build vrai-web
 docker compose ps
 ```
 
@@ -511,12 +516,29 @@ docker run -d --name vrai-web --restart unless-stopped \
   vrai-web:local
 ```
 
-### 10.4 Expose the Docker Web Interface via ngrok
+### 10.4 Expose the Docker Web Interface via the `ngrok` Container
 
-Because nginx serves any `Host` header (unlike Vite's dev server), you can tunnel directly without `--host-header=rewrite`:
+`docker-compose.yml` includes a companion `ngrok` container (`vrai-ngrok`) that waits for `vrai-web` to pass its health check and forwards your reserved HTTPS domain directly to `http://vrai-web:8080` over the internal Docker network.
+
+1. Create a local `.env` file (already gitignored—never commit `NGROK_AUTHTOKEN`):
+   ```bash
+   cp .env.example .env
+   # Edit .env and set:
+   # NGROK_AUTHTOKEN="your_real_authtoken"
+   # NGROK_DOMAIN="your-subdomain.ngrok-free.app"
+   chmod 600 .env
+   ```
+2. Start both containers together:
+   ```bash
+   docker compose up -d --build
+   docker compose logs -f ngrok
+   ```
+   Open `https://<your-subdomain.ngrok-free.app>` for the Vrai web interface, or inspect requests locally at `http://127.0.0.1:4040`.
+
+To run **only** the web interface without ngrok:
 
 ```bash
-ngrok http 127.0.0.1:8080
+docker compose up -d --build vrai-web
 ```
 
 > **Note:** The web console persists its simulated repository inside browser `localStorage`, so recreating the container does not require any Docker data volume.
