@@ -83,14 +83,15 @@ configs:
                 bucket_key:
                   - "conn.client_ip"
 
-        # Require HTTP Basic Auth (credentials injected from .env, never hardcoded)
-        # Note: ngrok requires passwords between 8 and 128 characters.
+        # Require HTTP Basic Auth fetched at runtime from ngrok Vault (never stored in .env or YAML).
+        # Double $$ escapes Compose interpolation so ngrok receives literal ${secrets.get(...)}.
+        # Secret value in ngrok Vault must be "username:password" (password 8-128 chars).
         - actions:
             - type: basic-auth
               config:
                 realm: "Vrai Console"
                 credentials:
-                  - "${NGROK_BASIC_AUTH:?Set NGROK_BASIC_AUTH (user:password, 8+ char password) in .env}"
+                  - "$${secrets.get('${NGROK_VAULT_NAME:-vrai}', '${NGROK_BASIC_AUTH_SECRET:-NGROK_BASIC_AUTH}')}"
 
       on_http_response:
         # Enforce HSTS at the HTTPS ngrok edge without breaking local HTTP access
