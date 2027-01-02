@@ -6,10 +6,11 @@ import type { ConsoleLine, VraiRepoState } from './engine/types';
 import { ChunkStoreView } from './components/ChunkStoreView';
 import { ConsoleView } from './components/ConsoleView';
 import { DagView } from './components/DagView';
+import { MarkdownView } from './components/MarkdownView';
 import { RustCrateView } from './components/RustCrateView';
 import { downloadRustCrateZip } from './rustCrate/files';
 
-type ActiveTab = 'console' | 'dag' | 'chunks' | 'crate';
+type ActiveTab = 'console' | 'dag' | 'chunks' | 'markdown' | 'crate';
 export type ThemeMode = 'dark' | 'light' | 'yellowish' | 'white';
 
 const THEME_STORAGE_KEY = 'vrai_theme_mode_v1';
@@ -22,6 +23,7 @@ const THEME_OPTIONS: Array<{ id: ThemeMode; label: string; swatchClass: string }
 ];
 
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
+  { id: 'markdown', label: 'README' },
   { id: 'console', label: 'Console' },
   { id: 'dag', label: 'Commit Graph' },
   { id: 'chunks', label: 'Chunk Store' },
@@ -41,7 +43,7 @@ function loadInitialTheme(): ThemeMode {
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('console');
+  const [activeTab, setActiveTab] = useState<ActiveTab>('markdown');
   const [theme, setTheme] = useState<ThemeMode>(loadInitialTheme);
   const initialRepoRef = useRef<VraiRepoState | null>(null);
   if (initialRepoRef.current === null) {
@@ -110,13 +112,18 @@ export default function App() {
     <div className="min-h-screen h-screen flex flex-col bg-canvas text-ink overflow-hidden transition-colors duration-150">
       {/* Strict 3-Zone Top Bar */}
       <header className="h-14 px-5 flex items-center justify-between gap-8 bg-header border-b border-border-hairline shrink-0">
-        {/* Zone 1: Single-line brand wordmark */}
+        {/* Zone 1: Single-line brand mark + wordmark */}
         <button
           type="button"
-          onClick={() => setActiveTab('console')}
-          className="text-lg font-bold tracking-tight text-ink-strong whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terminal-green rounded"
+          onClick={() => setActiveTab('markdown')}
+          className="inline-flex items-center gap-2.5 text-lg font-bold tracking-tight text-ink-strong whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-terminal-green rounded"
         >
-          Vrai
+          <img
+            src="/assets/aistudio/vrai_favicon_7052c79a.png"
+            alt=""
+            className="w-6 h-6 rounded-md object-cover shrink-0"
+          />
+          <span>Vrai</span>
         </button>
 
         {/* Zone 2: Clean single-line text navigation tabs */}
@@ -215,6 +222,7 @@ export default function App() {
         {activeTab === 'chunks' && (
           <ChunkStoreView repo={repo} onRepoChange={(next) => handleRepoChange(next)} />
         )}
+        {activeTab === 'markdown' && <MarkdownView repo={repo} />}
         {activeTab === 'crate' && <RustCrateView />}
       </main>
     </div>

@@ -516,19 +516,29 @@ docker run -d --name vrai-web --restart unless-stopped \
   vrai-web:local
 ```
 
-### 10.4 Expose the Docker Web Interface via the `ngrok` Container
+### 10.4 Expose the Docker Web Interface via the Hardened `ngrok` Container
 
-`docker-compose.yml` includes a companion `ngrok` container (`vrai-ngrok`) that waits for `vrai-web` to pass its health check and forwards your reserved HTTPS domain directly to `http://vrai-web:8080` over the internal Docker network.
+`docker-compose.yml` includes a companion `ngrok` container (`vrai-ngrok`, pinned to `ngrok/ngrok:3`) that waits for `vrai-web` to pass its health check and forwards your reserved HTTPS domain directly to `http://vrai-web:8080` over the internal Docker network.
 
-1. Create a local `.env` file (already gitignored—never commit `NGROK_AUTHTOKEN`):
+The built-in ngrok **Traffic Policy** enforces:
+- **HTTP Basic Auth** (injected from `.env`, never hardcoded in YAML; password must be 8–128 characters)
+- **Per-IP rate limiting** (`60` requests / `60s` sliding window before auth checks)
+- **Read-only HTTP methods** (`405` for anything other than `GET`/`HEAD`/`OPTIONS`)
+- **HSTS** (`Strict-Transport-Security`) at the HTTPS edge
+- Optional commented **`restrict-ips`** allowlist block inside `docker-compose.yml`
+
+`nginx.conf` also enforces a strict **Content-Security-Policy** (`script-src 'self'`, `object-src 'none'`, `default-src 'none'`), `Permissions-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy`, dotfile blocking, and repeats all security headers in every `location` block so nginx inheritance never drops them.
+
+1. Create a local `.env` file (already gitignored—never commit `NGROK_AUTHTOKEN` or `NGROK_BASIC_AUTH`):
    ```bash
    cp .env.example .env
    # Edit .env and set:
    # NGROK_AUTHTOKEN="your_real_authtoken"
    # NGROK_DOMAIN="your-subdomain.ngrok-free.app"
+   # NGROK_BASIC_AUTH="vrai:your_strong_8plus_char_password"
    chmod 600 .env
    ```
-2. Start both containers together:
+2. Start both containers together (requires Docker Compose v2.24+ for inline `configs.content`):
    ```bash
    docker compose up -d --build
    docker compose logs -f ngrok

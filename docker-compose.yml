@@ -26,7 +26,7 @@ services:
       start_period: 5s
 
   ngrok:
-    image: ngrok/ngrok:latest
+    image: ngrok/ngrok:3
     container_name: vrai-ngrok
     restart: unless-stopped
     depends_on:
@@ -34,9 +34,14 @@ services:
         condition: service_healthy
     environment:
       NGROK_AUTHTOKEN: "${NGROK_AUTHTOKEN:?Set NGROK_AUTHTOKEN in .env}"
+    configs:
+      - source: ngrok_traffic_policy
+        target: /etc/ngrok/traffic-policy.yml
+        mode: 0444
     command:
       - "http"
       - "--url=https://${NGROK_DOMAIN:?Set NGROK_DOMAIN in .env}"
+      - "--traffic-policy-file=/etc/ngrok/traffic-policy.yml"
       - "http://vrai-web:8080"
     # Local ngrok request inspector (never bound to 0.0.0.0 on host)
     ports:
@@ -45,3 +50,52 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+
+configs:
+  ngrok_traffic_policy:
+    content: |
+      on_http_request:
+        # Optional: restrict access to specific client IP CIDRs
+        # - actions:
+        #     - type: restrict-ips
+        #       config:
+        #         enforce: true
+        #         allow:
+        #           - 203.0.113.10/32
+
+        # Allow only read-only HTTP methods
+        - expressions:
+            - "!(req.method in ['GET', 'HEAD', 'OPTIONS'])"
+          actions:
+            - type: custom-response
+              config:
+                status_code: 405
+                content: "Method Not Allowed"
+
+        # Rate-limit per client IP before auth to curb brute-force attempts
+        - actions:
+            - type: rate-limit
+              config:
+                name: "vrai-per-ip-limit"
+                algorithm: "sliding_window"
+                capacity: 60
+                rate: "60s"
+                bucket_key:
+                  - "conn.client_ip"
+
+        # Require HTTP Basic Auth (credentials injected from .env, never hardcoded)
+        # Note: ngrok requires passwords between 8 and 128 characters.
+        - actions:
+            - type: basic-auth
+              config:
+                realm: "Vrai Console"
+                credentials:
+                  - "${NGROK_BASIC_AUTH:?Set NGROK_BASIC_AUTH (user:password, 8+ char password) in .env}"
+
+      on_http_response:
+        # Enforce HSTS at the HTTPS ngrok edge without breaking local HTTP access
+        - actions:
+            - type: add-headers
+              config:
+                headers:
+                  strict-transport-security: "max-age=31536000; includeSubDomains"

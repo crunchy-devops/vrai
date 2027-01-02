@@ -11,7 +11,8 @@ RUN if [ -f package-lock.json ]; then \
       npm install --no-audit --no-fund; \
     fi
 
-COPY index.html tsconfig.json vite.config.ts ./
+COPY index.html tsconfig.json vite.config.ts README.md ./
+COPY public ./public
 COPY src ./src
 RUN npm run build
 

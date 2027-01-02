@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Copy, FileCode2, Play, RotateCcw, Terminal, Trash2, X } from 'lucide-react';
+import { Check, Columns2, Copy, Eye, FileCode2, FileText, Pencil, Play, RotateCcw, Terminal, Trash2, X } from 'lucide-react';
 import { autocompleteInput } from '../engine/cli';
 import { formatBytes, shortHash, textToBytes } from '../engine/crypto';
 import { snapshotWorkingCopy, verifyCommitProvenance } from '../engine/repo';
 import type { ConsoleLine, ConsoleLineTone, VraiRepoState, WorkingFile } from '../engine/types';
+import { MarkdownPreview, isMarkdownPath } from './MarkdownPreview';
 
 interface ConsoleViewProps {
   repo: VraiRepoState;
@@ -113,6 +114,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
   const [copied, setCopied] = useState(false);
   const [editingFile, setEditingFile] = useState<WorkingFile | null>(null);
   const [draftText, setDraftText] = useState('');
+  const [editorMode, setEditorMode] = useState<'edit' | 'split' | 'preview'>('edit');
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -189,6 +191,7 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
     }
     setEditingFile(file);
     setDraftText(file.content);
+    setEditorMode(isMarkdownPath(file.path) ? 'split' : 'edit');
   };
 
   const saveEditor = () => {
@@ -444,7 +447,11 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
                     className="w-full py-2 flex items-center justify-between gap-2 text-left hover:text-terminal-green transition-colors cursor-pointer group"
                   >
                     <span className="inline-flex items-center gap-2 min-w-0 font-mono text-xs text-ink group-hover:text-terminal-green">
-                      <FileCode2 className="w-3.5 h-3.5 text-ink-dim shrink-0" aria-hidden="true" />
+                      {isMarkdownPath(f.path) ? (
+                        <FileText className="w-3.5 h-3.5 text-terminal-blue shrink-0" aria-hidden="true" />
+                      ) : (
+                        <FileCode2 className="w-3.5 h-3.5 text-ink-dim shrink-0" aria-hidden="true" />
+                      )}
                       <span className="truncate">{f.path}</span>
                     </span>
                     <span className="font-mono text-[11px] text-ink-dim tabular-nums shrink-0">
@@ -459,54 +466,112 @@ export const ConsoleView: React.FC<ConsoleViewProps> = ({
       </aside>
 
       {/* Inline Working-Copy File Editor Modal */}
-      {editingFile && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Edit ${editingFile.path}`}
-          style={{ backgroundColor: 'var(--v-scrim)' }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-        >
-          <div className="w-full max-w-2xl bg-surface border border-border-strong rounded-md overflow-hidden flex flex-col max-h-[85vh]">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-border-hairline">
-              <div className="min-w-0">
-                <h3 className="text-sm font-mono font-semibold text-ink truncate">{editingFile.path}</h3>
-                <p className="text-[11px] text-ink-muted">Saving automatically hashes via FastCDC + BLAKE3 and snapshots @</p>
+      {editingFile && (() => {
+        const isMd = isMarkdownPath(editingFile.path);
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Edit ${editingFile.path}`}
+            style={{ backgroundColor: 'var(--v-scrim)' }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          >
+            <div
+              className={`w-full bg-surface border border-border-strong rounded-md overflow-hidden flex flex-col max-h-[85vh] ${
+                isMd && editorMode === 'split' ? 'max-w-5xl' : 'max-w-3xl'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-border-hairline">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-mono font-semibold text-ink truncate">{editingFile.path}</h3>
+                  <p className="text-[11px] text-ink-muted">
+                    Saving automatically hashes via FastCDC + BLAKE3 and snapshots @
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {isMd && (
+                    <div
+                      role="group"
+                      aria-label="Markdown editor view mode"
+                      className="inline-flex items-center gap-0.5 p-0.5 bg-surface-raised border border-border-hairline rounded"
+                    >
+                      {(
+                        [
+                          { id: 'edit', label: 'Edit', Icon: Pencil },
+                          { id: 'split', label: 'Split', Icon: Columns2 },
+                          { id: 'preview', label: 'Preview', Icon: Eye },
+                        ] as const
+                      ).map(({ id, label, Icon }) => {
+                        const selected = editorMode === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setEditorMode(id)}
+                            className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                              selected
+                                ? 'bg-canvas text-ink-strong border border-border-strong'
+                                : 'border border-transparent text-ink-muted hover:text-ink'
+                            }`}
+                          >
+                            <Icon className="w-3 h-3" aria-hidden="true" />
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setEditingFile(null)}
+                    aria-label="Close editor"
+                    className="p-1.5 text-ink-muted hover:text-ink cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setEditingFile(null)}
-                aria-label="Close editor"
-                className="p-1.5 text-ink-muted hover:text-ink cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <textarea
-              value={draftText}
-              onChange={(e) => setDraftText(e.target.value)}
-              spellCheck={false}
-              className="flex-1 min-h-[280px] p-4 bg-canvas text-ink font-mono text-[13px] leading-relaxed focus:outline-none resize-none"
-            />
-            <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-border-hairline">
-              <button
-                type="button"
-                onClick={() => setEditingFile(null)}
-                className="px-3.5 py-1.5 text-xs text-ink-muted hover:text-ink cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={saveEditor}
-                className="px-4 py-1.5 text-xs font-medium bg-terminal-green text-accent-ink hover:bg-terminal-green-hover rounded transition-colors cursor-pointer"
-              >
-                Save & Snapshot
-              </button>
+              <div className="flex-1 min-h-[320px] flex overflow-hidden">
+                {(!isMd || editorMode === 'edit' || editorMode === 'split') && (
+                  <textarea
+                    value={draftText}
+                    onChange={(e) => setDraftText(e.target.value)}
+                    spellCheck={false}
+                    className={`min-h-[320px] p-4 bg-canvas text-ink font-mono text-[13px] leading-relaxed focus:outline-none resize-none ${
+                      isMd && editorMode === 'split' ? 'w-1/2 border-r border-border-hairline' : 'w-full'
+                    }`}
+                  />
+                )}
+                {isMd && (editorMode === 'preview' || editorMode === 'split') && (
+                  <div
+                    className={`min-h-[320px] overflow-y-auto p-5 bg-canvas ${
+                      editorMode === 'split' ? 'w-1/2' : 'w-full'
+                    }`}
+                  >
+                    <MarkdownPreview content={draftText} />
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-border-hairline">
+                <button
+                  type="button"
+                  onClick={() => setEditingFile(null)}
+                  className="px-3.5 py-1.5 text-xs text-ink-muted hover:text-ink cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={saveEditor}
+                  className="px-4 py-1.5 text-xs font-medium bg-terminal-green text-accent-ink hover:bg-terminal-green-hover rounded transition-colors cursor-pointer"
+                >
+                  Save & Snapshot
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };
