@@ -262,12 +262,64 @@ chmod +x scripts/rebuild-vrai.sh
 
 When run inside the web-app git repo (without a root \`Cargo.toml\`), it auto-syncs \`src/rustCrate/files.ts\` into \`~/.cache/vrai-rust-mvp\` without invalidating unchanged files, or you can pass \`--crate-dir /path/to/vrai-rust-mvp\`.
 
-## 7. Troubleshooting
+## 7. CrowdSec Management & Hardening (Ubuntu VM)
+
+Protect SSH, Vrai runners, and Docker SonarQube endpoints with CrowdSec:
+
+\`\`\`bash
+# Install Security Engine + nftables firewall bouncer
+curl -s https://install.crowdsec.net | sudo sh
+sudo apt update
+sudo apt install -y crowdsec crowdsec-firewall-bouncer-nftables
+
+# Install recommended collections
+sudo cscli hub update
+sudo cscli collections install \\
+  crowdsecurity/linux \\
+  crowdsecurity/sshd \\
+  crowdsecurity/base-http-scenarios \\
+  crowdsecurity/http-cve
+sudo systemctl reload crowdsec
+
+# Allowlist localhost, Docker bridges, and private LANs to prevent self-bans
+sudo tee /etc/crowdsec/parsers/s02-enrich/vrai-whitelist.yaml >/dev/null <<'EOF'
+name: local/vrai-whitelist
+description: "Allowlist localhost, Docker bridges, and Vrai CI/SonarQube runners"
+whitelist:
+  reason: "Vrai testing VM & SonarQube internal traffic"
+  ip:
+    - "127.0.0.1"
+    - "::1"
+  cidr:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+EOF
+sudo systemctl reload crowdsec
+\`\`\`
+
+Common management commands:
+
+\`\`\`bash
+sudo cscli decisions list                  # view active bans
+sudo cscli decisions add --ip <IP> --duration 4h --reason "manual ban"
+sudo cscli decisions delete --ip <IP>      # unban an IP
+sudo cscli alerts list                     # view triggered alerts
+sudo cscli metrics                         # inspect parser/bucket/bouncer health
+sudo cscli bouncers list                   # verify firewall bouncer status
+sudo cscli hub update && sudo cscli hub upgrade && sudo systemctl reload crowdsec
+\`\`\`
+
+Never commit CrowdSec enrollment keys or bouncer API tokens into Vrai. See the full root \`install.md\` for acquisition YAML (\`/etc/crowdsec/acquis.d/vrai-sonarqube.yaml\`), Console enrollment, and uninstall steps.
+
+## 8. Troubleshooting
 
 - **Missing linker \`cc\`**: Install \`build-essential\` (Debian/Ubuntu) or \`gcc\` (Fedora/Arch).
 - **\`zstd\` compile error**: Install \`pkg-config\` and \`libzstd-dev\`.
 - **\`vrai: command not found\`**: Confirm \`~/.local/bin\` (or \`/usr/local/bin\`) is in \`$PATH\`.
 - **SonarQube exits on Linux**: Check \`vm.max_map_count\` (\`sudo sysctl -w vm.max_map_count=262144\`) if Elasticsearch bootstrap fails.
+- **CrowdSec bouncer not blocking**: Check \`sudo cscli bouncers list\` and \`sudo journalctl -u crowdsec-firewall-bouncer -n 50\`.
+- **Self-banned by CrowdSec**: Unban via \`sudo cscli decisions delete --ip <YOUR_IP>\` and add it to \`/etc/crowdsec/parsers/s02-enrich/vrai-whitelist.yaml\`.
 - **\`npm error code ERESOLVE\` (esbuild / vite)**: Ensure \`package.json\` uses \`"esbuild": "^0.28.0"\` (matching \`vite@8.4.6\` and \`tsx@4.21.0\`), or on an older copy run \`npm install --legacy-peer-deps\`.
 `,
   },

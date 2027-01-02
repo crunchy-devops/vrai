@@ -198,11 +198,159 @@ rm -f ~/.local/bin/vrai
 sudo rm -f /usr/local/bin/vrai
 ```
 
+## 8. CrowdSec Management & Hardening (Ubuntu Testing VM)
+
+When running Vrai, AI coding agents, and the Docker SonarQube server on an Ubuntu VM (especially if SSH or SonarQube is reachable over a LAN or public IP), **CrowdSec** provides collaborative intrusion detection and automated firewall blocking for brute-force logins, port scans, and HTTP exploit attempts.
+
+### 8.1 Install CrowdSec & Firewall Bouncer on Ubuntu
+
+```bash
+# Add the official CrowdSec APT repository and install the Security Engine
+curl -s https://install.crowdsec.net | sudo sh
+sudo apt update
+sudo apt install -y crowdsec
+
+# Install the firewall remediation bouncer (Ubuntu 22.04/24.04 uses nftables)
+sudo apt install -y crowdsec-firewall-bouncer-nftables
+# On older iptables-based VMs, use:
+# sudo apt install -y crowdsec-firewall-bouncer-iptables
+```
+
+Verify both services are active and registered:
+
+```bash
+sudo systemctl status crowdsec crowdsec-firewall-bouncer --no-pager
+sudo cscli bouncers list
+```
+
+### 8.2 Install Recommended Hub Collections
+
+```bash
+sudo cscli hub update
+sudo cscli collections install \
+  crowdsecurity/linux \
+  crowdsecurity/sshd \
+  crowdsecurity/base-http-scenarios \
+  crowdsecurity/http-cve
+
+# Optional: if SonarQube sits behind Nginx or Caddy on the same VM
+# sudo cscli collections install crowdsecurity/nginx
+# sudo cscli collections install crowdsecurity/caddy
+
+sudo systemctl reload crowdsec
+sudo cscli collections list
+```
+
+### 8.3 Allowlist Local, Docker, and CI/Agent Subnets (Prevent Self-Bans)
+
+Add an allowlist so automated `sonar-scanner` runs, Docker bridge traffic, and your local admin IP are never banned during testing:
+
+```bash
+sudo tee /etc/crowdsec/parsers/s02-enrich/vrai-whitelist.yaml >/dev/null <<'EOF'
+name: local/vrai-whitelist
+description: "Allowlist localhost, private Docker bridges, and Vrai CI/SonarQube runners"
+whitelist:
+  reason: "Vrai testing VM & SonarQube internal traffic"
+  ip:
+    - "127.0.0.1"
+    - "::1"
+    # Add your workstation or CI runner IP if remote:
+    # - "203.0.113.10"
+  cidr:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+EOF
+
+sudo cscli explain --log "test" --type syslog >/dev/null 2>&1 || true
+sudo systemctl reload crowdsec
+```
+
+### 8.4 Configure Log Acquisition for SSH, Docker & SonarQube
+
+Create a dedicated acquisition file watching systemd SSH logs and SonarQube logs (adjust the log path if you mount SonarQube logs elsewhere or front it with a reverse proxy):
+
+```bash
+sudo tee /etc/crowdsec/acquis.d/vrai-sonarqube.yaml >/dev/null <<'EOF'
+---
+# SSH authentication events via systemd journal
+source: journalctl
+journalctl_filter:
+  - "_SYSTEMD_UNIT=ssh.service"
+labels:
+  type: syslog
+---
+# Optional: Nginx reverse-proxy access logs in front of SonarQube (:9000)
+# filenames:
+#   - /var/log/nginx/sonarqube.access.log
+#   - /var/log/nginx/sonarqube.error.log
+# labels:
+#   type: nginx
+---
+# Optional: SonarQube container stdout/stderr via Docker engine
+# source: docker
+# container_name:
+#   - vrai-sonarqube
+# labels:
+#   type: syslog
+EOF
+
+sudo systemctl reload crowdsec
+sudo cscli metrics
+```
+
+> **Binding SonarQube Safely:** Keep port `9000` bound to localhost (`127.0.0.1:9000:9000`) when running locally, or expose it only through TLS behind a reverse proxy protected by CrowdSec. Never commit CrowdSec bouncer API keys or Console enrollment keys into Vrai—store them in `/etc/crowdsec/` or ignored environment variables.
+
+### 8.5 Day-to-Day CrowdSec Management (`cscli`)
+
+```bash
+# Inspect active bans / decisions
+sudo cscli decisions list
+
+# Manually ban or unban an IP
+sudo cscli decisions add --ip 198.51.100.42 --duration 4h --reason "manual test ban"
+sudo cscli decisions delete --ip 198.51.100.42
+
+# Review triggered security alerts & drill into one event
+sudo cscli alerts list
+sudo cscli alerts inspect <ALERT_ID>
+
+# Verify parser/bucket/bouncer health and throughput
+sudo cscli metrics
+
+# Check bouncer API connectivity and firewall rules
+sudo cscli bouncers list
+sudo nft list table ip crowdsec
+
+# Keep detection scenarios and parsers updated
+sudo cscli hub update
+sudo cscli hub upgrade
+sudo systemctl reload crowdsec
+```
+
+### 8.6 Optional: Enroll in the CrowdSec Console Dashboard
+
+If you manage multiple Vrai testing VMs or CI runners, enroll the instance with your CrowdSec Console key (from `app.crowdsec.net`—never commit the key to Git/Vrai):
+
+```bash
+export CROWDSEC_ENROLL_KEY="your_enrollment_key_here"
+sudo cscli console enroll "$CROWDSEC_ENROLL_KEY"
+sudo systemctl restart crowdsec
+```
+
+### 8.7 Uninstall CrowdSec (If Needed)
+
+```bash
+sudo apt remove --purge -y crowdsec-firewall-bouncer-nftables crowdsec
+sudo rm -rf /etc/crowdsec /var/lib/crowdsec
+```
+
 ## Troubleshooting
 
 - **`error: linker 'cc' not found`**: Install `build-essential` (Debian/Ubuntu) or `gcc` (Fedora/Arch).
 - **zstd compile error**: Install `pkg-config` and `libzstd-dev` (`sudo apt install -y pkg-config libzstd-dev`).
 - **`vrai: command not found`**: Check `echo $PATH` and confirm `~/.local/bin` (or `/usr/local/bin`) is listed.
 - **SonarQube exits during startup on Linux**: Raise `vm.max_map_count` (`sudo sysctl -w vm.max_map_count=262144`) so Elasticsearch boots cleanly.
+- **CrowdSec bouncer not blocking traffic**: Confirm `sudo cscli bouncers list` shows a valid last-pull timestamp, check `sudo journalctl -u crowdsec-firewall-bouncer -n 50`, and ensure `crowdsec-firewall-bouncer-nftables` matches your VM firewall backend.
+- **Accidentally locked out of your own IP by CrowdSec**: From the VM console run `sudo cscli decisions delete --ip <YOUR_IP>` and add it to `/etc/crowdsec/parsers/s02-enrich/vrai-whitelist.yaml`, then `sudo systemctl reload crowdsec`.
 - **`npm error code ERESOLVE` (esbuild / vite) when running `npm install`**: Make sure `package.json` has `"esbuild": "^0.28.0"` (matching `vite@8.4.6` and `tsx@4.21.0`), or on an older copy run `npm install --legacy-peer-deps` before `npm run dev`.
-
